@@ -48,9 +48,13 @@ const DEFAULT_CATEGORIES = [
 const LS_KEY = 'money.v1';
 
 const defaultState = () => ({
-  version: 1,
+  version: 2,
   categories: DEFAULT_CATEGORIES.map((c) => ({ id: uid(), ...c })),
   expenses: [],
+  incomes: [],          // доходы: { id, amount, date, note, createdAt }
+  savings: [],          // копилка: amount > 0 — отложил, < 0 — снял
+  bills: [],            // обязательные платежи: { id, name, emoji, amount, from: 'YYYY-MM', to: 'YYYY-MM'|null }
+  billMonths: {},       // { 'YYYY-MM': { billId: { amount?, paid? } } }
   settings: {
     currency: 'USD',
     weekStart: 1,        // 1 = понедельник, 0 = воскресенье
@@ -69,11 +73,21 @@ function load() {
     const parsed = JSON.parse(raw);
     const base = defaultState();
     const st = {
-      version: 1,
+      version: 2,
       categories: Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : base.categories,
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       settings: Object.assign({}, base.settings, parsed.settings || {}),
     };
+    const cleanEntries = (arr, allowNeg) => (Array.isArray(arr) ? arr : [])
+      .filter((e) => e && e.id && Number.isFinite(e.amount) && (allowNeg ? e.amount !== 0 : e.amount > 0) && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
+      .map((e) => ({ id: e.id, amount: Math.round(e.amount), note: e.note ? String(e.note).slice(0, 200) : '', date: e.date, createdAt: e.createdAt || Date.now() }));
+    st.incomes = cleanEntries(parsed.incomes, false);
+    st.savings = cleanEntries(parsed.savings, true);
+    st.bills = (Array.isArray(parsed.bills) ? parsed.bills : [])
+      .filter((b) => b && b.id && b.name && Number.isFinite(b.amount))
+      .map((b) => ({ id: b.id, name: String(b.name).slice(0, 40), emoji: b.emoji || '🧾', amount: Math.max(0, Math.round(b.amount)),
+        from: /^\d{4}-\d{2}$/.test(b.from || '') ? b.from : '2000-01', to: /^\d{4}-\d{2}$/.test(b.to || '') ? b.to : null }));
+    st.billMonths = parsed.billMonths && typeof parsed.billMonths === 'object' ? parsed.billMonths : {};
     // подчистка мусора
     st.categories = st.categories
       .filter((c) => c && c.id && c.name)
@@ -207,7 +221,8 @@ function prevRange(range) {
 /*                            СОСТОЯНИЕ UI                              */
 /* ==================================================================== */
 const ui = {
-  view: 'list',            // list | report | cats
+  view: 'list',            // list | budget | report | cats
+  bOffset: 0,              // сдвиг месяца на экране «Бюджет»
   period: 'month',         // week | month | all
   offset: 0,               // сдвиг периода назад
 };
@@ -224,6 +239,9 @@ function render() {
   $$('.tabbar__btn').forEach((b) => b.classList.toggle('is-active', b.dataset.view === ui.view));
   $('#view-list').hidden   = ui.view !== 'list';
   $('#view-report').hidden = ui.view !== 'report';
+  $('#view-budget').hidden = ui.view !== 'budget';
+  $('#periodSeg').hidden   = ui.view === 'budget';
+  $('#budgetHead').hidden  = ui.view !== 'budget';
   $('#view-cats').hidden   = ui.view !== 'cats';
 
   const range = currentRange();
@@ -234,6 +252,7 @@ function render() {
   if (ui.view === 'list')   renderList(range, list, total);
   if (ui.view === 'report') renderReport(range, list, total);
   if (ui.view === 'cats')   renderCats(range);
+  if (ui.view === 'budget') renderBudget();
 }
 
 function renderHero(range, list, total) {
@@ -834,6 +853,386 @@ function categoryDetailSheet(catId) {
   openSheet(html);
 }
 
+
+/* ==================================================================== */
+/*                     БЮДЖЕТ: ДОХОД, ПЛАТЕЖИ, КОПИЛКА                  */
+/* ==================================================================== */
+const BILL_EMOJI = ['🏠','💡','💧','🔥','🌐','📱','📺','💳','🏦','🚗','🚌','🏋️','🎓','👶','🐶','🧾','🛡️','💊'];
+const BILL_PRESETS = [
+  { name: 'Аренда', emoji: '🏠' },
+  { name: 'Коммуналка', emoji: '💡' },
+  { name: 'Интернет', emoji: '🌐' },
+  { name: 'Связь', emoji: '📱' },
+  { name: 'Кредит', emoji: '🏦' },
+  { name: 'Подписки', emoji: '📺' },
+];
+
+const MONTHS_PREP = ['январе','феврале','марте','апреле','мае','июне','июле','августе','сентябре','октябре','ноябре','декабре'];
+const ymOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+function budgetMonth() {
+  const now = new Date();
+  const from = new Date(now.getFullYear(), now.getMonth() + ui.bOffset, 1);
+  const to = new Date(from.getFullYear(), from.getMonth() + 1, 1);
+  return { kind: 'month', from, to, ym: ymOf(from), days: Math.round((to - from) / 86400000),
+    label: MONTHS_NOM[from.getMonth()] + (from.getFullYear() !== now.getFullYear() ? ' ' + from.getFullYear() : '') };
+}
+const inMonth = (list, r) => list.filter((e) => inRange(e, r))
+  .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : (a.date < b.date ? 1 : -1)));
+const billsFor = (ym) => state.bills.filter((b) => b.from <= ym && (!b.to || b.to >= ym));
+const billMeta = (ym, id) => (state.billMonths[ym] && state.billMonths[ym][id]) || {};
+const billAmount = (b, ym) => { const m = billMeta(ym, b.id); return Number.isFinite(m.amount) ? m.amount : b.amount; };
+function setBillMeta(ym, id, patch) {
+  const month = state.billMonths[ym] || (state.billMonths[ym] = {});
+  const next = Object.assign({}, month[id] || {}, patch);
+  Object.keys(next).forEach((k) => { if (next[k] === undefined || next[k] === false) delete next[k]; });
+  if (Object.keys(next).length) month[id] = next; else delete month[id];
+  if (!Object.keys(month).length) delete state.billMonths[ym];
+}
+const piggyTotal = () => state.savings.reduce((a, e) => a + e.amount, 0);
+
+function monthSummary(r) {
+  const incomes = inMonth(state.incomes, r);
+  const savings = inMonth(state.savings, r);
+  const bills = billsFor(r.ym);
+  const income = sum(incomes);
+  const billsTotal = bills.reduce((a, b) => a + billAmount(b, r.ym), 0);
+  const billsPaid = bills.filter((b) => billMeta(r.ym, b.id).paid).reduce((a, b) => a + billAmount(b, r.ym), 0);
+  const saved = sum(savings);                    // чистыми: отложил минус снял
+  const spent = sum(expensesIn(r));
+  const free = income - billsTotal - saved - spent;
+  return { incomes, savings, bills, income, billsTotal, billsPaid, saved, spent, free };
+}
+
+function renderBudget() {
+  const r = budgetMonth();
+  const m = monthSummary(r);
+  const c0 = { cents: false };
+
+  $('#bLabel').textContent = `${r.label} · свободно`;
+  const freeEl = $('#bFree');
+  freeEl.textContent = money(m.free, c0);
+  freeEl.classList.toggle('is-neg', m.free < 0);
+  $('#bNext').disabled = ui.bOffset >= 12;
+
+  // подпись под суммой
+  const meta = [];
+  const now = startOfDay(new Date());
+  const isCurrent = now >= r.from && now < r.to;
+  if (isCurrent && m.income > 0) {
+    const daysLeft = Math.round((r.to - now) / 86400000);
+    meta.push(m.free > 0
+      ? `<span><b>${money(Math.floor(m.free / daysLeft), c0)}</b> в день до конца месяца · ${daysLeft} ${plural(daysLeft, 'день', 'дня', 'дней')}</span>`
+      : `<span class="delta delta--up">Денег до конца месяца не осталось</span>`);
+  } else if (!m.income) {
+    meta.push('<span>Добавь доход — посчитаю, сколько остаётся на жизнь</span>');
+  }
+  $('#bMeta').innerHTML = meta.join('');
+
+  // полоса: куда ушёл доход
+  const split = $('#bSplit');
+  const base = Math.max(m.income, m.billsTotal + Math.max(0, m.saved) + m.spent);
+  if (base > 0) {
+    const parts = [
+      { v: m.billsTotal, c: 'var(--c-orange-f)', k: 'Платежи' },
+      { v: Math.max(0, m.saved), c: 'var(--c-green-f)', k: 'Отложено' },
+      { v: m.spent, c: 'var(--c-blue-f)', k: 'Траты' },
+      { v: Math.max(0, m.free), c: 'var(--line-strong)', k: 'Свободно' },
+    ].filter((p) => p.v > 0);
+    split.hidden = false;
+    split.innerHTML = parts.map((p) => `<span style="flex:0 0 calc(${(p.v / base) * 100}% - 2px);background:${p.c}"></span>`).join('');
+    split.nextElementSibling && split.nextElementSibling.classList.contains('legend') && split.nextElementSibling.remove();
+    split.insertAdjacentHTML('afterend', `<div class="legend">${parts.map((p) => `<span><i style="background:${p.c}"></i>${p.k}</span>`).join('')}</div>`);
+  } else {
+    split.hidden = true;
+    split.nextElementSibling && split.nextElementSibling.classList.contains('legend') && split.nextElementSibling.remove();
+  }
+
+  const signed = (v, sign) => (v ? sign : '') + money(v, c0);
+  let html = '';
+
+  // Итог месяца
+  html += `<div class="section"><div class="section__title">Итог месяца</div></div>
+  <div class="card flow">
+    <div class="flow__row"><span>Доход</span><b class="${m.income ? 'pos' : ''}">${signed(m.income, '+')}</b></div>
+    <div class="flow__row"><span>Обязательные платежи</span><b>${signed(m.billsTotal, '−')}</b></div>
+    <div class="flow__row"><span>${m.saved >= 0 ? 'Отложено' : 'Взято из копилки'}</span><b>${signed(Math.abs(m.saved), m.saved >= 0 ? '−' : '+')}</b></div>
+    <div class="flow__row"><span>Повседневные траты</span><b>${signed(m.spent, '−')}</b></div>
+    <div class="flow__row flow__row--total"><span>Свободно</span><b class="${m.free < 0 ? 'neg' : ''}">${money(m.free, c0)}</b></div>
+  </div>`;
+
+  // Доход
+  html += `<div class="section section--row"><div class="section__title">Доход · ${money(m.income, c0)}</div>
+    <button class="section__act" data-add="income">＋ Доход</button></div>`;
+  html += m.incomes.length
+    ? `<div class="card">${m.incomes.map((e) => entryRow(e, 'income')).join('')}</div>`
+    : `<div class="hint">Зарплата, аванс, подработка — всё, что пришло в этом месяце.</div>`;
+
+  // Обязательные платежи
+  const left = m.billsTotal - m.billsPaid;
+  html += `<div class="section section--row"><div class="section__title">Обязательные · ${money(m.billsTotal, c0)}</div>
+    <button class="section__act" data-add="bill">＋ Платёж</button></div>`;
+  if (m.bills.length) {
+    html += `<div class="card">${m.bills.map((b) => {
+      const paid = !!billMeta(r.ym, b.id).paid;
+      const amt = billAmount(b, r.ym);
+      return `<div class="billrow${paid ? ' is-paid' : ''}">
+        <button class="check${paid ? ' is-on' : ''}" data-bill-paid="${b.id}" aria-label="${paid ? 'Отметить неоплаченным' : 'Отметить оплаченным'}">✓</button>
+        <button class="row" data-bill-edit="${b.id}">
+          <span class="row__ico" style="background:var(--surface-2)">${esc(b.emoji)}</span>
+          <span class="row__main"><span class="row__title">${esc(b.name)}</span>
+            <span class="row__sub">${paid ? 'оплачено' : 'не оплачено'}${amt !== b.amount ? ' · обычно ' + money(b.amount, c0) : ''}</span></span>
+          <span class="row__amt">${money(amt)}</span>
+        </button></div>`;
+    }).join('')}</div>
+    <div class="hint">${left > 0 ? `Осталось оплатить ${money(left, c0)}. ` : 'Всё оплачено. '}Платежи повторяются каждый месяц. Если сумма в этом месяце другая (коммуналка) — нажми на платёж и поменяй.</div>`;
+  } else {
+    html += `<div class="chips chips--quick">${BILL_PRESETS.map((p, i) =>
+      `<button class="chip" data-bill-preset="${i}">${p.emoji} ${p.name}</button>`).join('')}</div>
+    <div class="hint">Аренда, коммуналка, интернет — то, что платишь каждый месяц. Добавь один раз, дальше повторяется само.</div>`;
+  }
+
+  // Копилка
+  html += `<div class="section section--row"><div class="section__title">Копилка · всего ${money(piggyTotal(), c0)}</div>
+    <button class="section__act" data-add="saving">＋ Отложить</button></div>`;
+  html += m.savings.length
+    ? `<div class="card">${m.savings.map((e) => entryRow(e, 'saving')).join('')}</div>`
+    : `<div class="hint">Отложенные деньги вычитаются из свободных в этом месяце и копятся в общую сумму. Если взял из копилки — запиши как «Снять».</div>`;
+
+  $('#budgetBody').innerHTML = html;
+}
+
+function entryRow(e, kind) {
+  const isSave = kind === 'saving';
+  const title = e.note || (isSave ? (e.amount > 0 ? 'Отложено' : 'Снято из копилки') : 'Доход');
+  const sign = isSave ? (e.amount > 0 ? '' : '−') : '+';
+  return `<button class="row" data-entry="${kind}:${e.id}">
+    <span class="row__ico" style="background:var(--c-${isSave ? 'green' : 'blue'}-b)">${isSave ? (e.amount > 0 ? '🐷' : '↩️') : '💰'}</span>
+    <span class="row__main"><span class="row__title">${esc(title)}</span>
+      <span class="row__sub">${esc(humanDay(fromIso(e.date)))}</span></span>
+    <span class="row__amt${!isSave ? ' pos' : ''}">${sign}${money(Math.abs(e.amount))}</span>
+  </button>`;
+}
+
+/** Что добавить, когда жмут плюс на экране «Бюджет» */
+function addChooserSheet() {
+  openSheet(`
+    <div class="sheet__title"><span>Добавить</span><button type="button" data-close>Закрыть</button></div>
+    <div class="sheet-actions" style="padding-top:4px">
+      <button class="btn btn--ghost" data-pick="income">💰 Доход (зарплата и т.п.)</button>
+      <button class="btn btn--ghost" data-pick="bill">🏠 Обязательный платёж</button>
+      <button class="btn btn--ghost" data-pick="saving">🐷 Отложить в копилку</button>
+      <button class="btn btn--ghost" data-pick="expense">🧾 Обычную трату</button>
+    </div>`, (root) => {
+    root.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pick]'); if (!b) return;
+      const k = b.dataset.pick;
+      closeSheet();
+      setTimeout(() => {
+        if (k === 'expense') expenseSheet(null);
+        else if (k === 'bill') billSheet(null);
+        else entrySheet(k, null);
+      }, 190);
+    });
+  });
+}
+
+/** Ввод дохода или суммы в копилку: клавиатура, дата, заметка */
+function entrySheet(kind, existing, preset) {
+  const isSave = kind === 'saving';
+  const list = isSave ? state.savings : state.incomes;
+  const isEdit = !!existing;
+  const r = budgetMonth();
+  const today = startOfDay(new Date());
+  // по умолчанию — сегодня, а если смотрим другой месяц, то его первое число
+  const defDate = today >= r.from && today < r.to ? iso(today) : iso(r.from);
+  const draft = {
+    amountStr: isEdit ? (Math.abs(existing.amount) / 100).toFixed(2).replace(/\.?0+$/, '') : '',
+    dir: isEdit ? (existing.amount < 0 ? -1 : 1) : (preset && preset.dir) || 1,
+    date: isEdit ? existing.date : defDate,
+    note: isEdit ? existing.note : '',
+  };
+  const title = isSave ? (isEdit ? 'Копилка' : 'В копилку') : (isEdit ? 'Правка дохода' : 'Новый доход');
+  const html = `
+    <div class="sheet__title"><span>${title}</span><button type="button" data-close>Закрыть</button></div>
+    ${isSave ? `<div class="field"><div class="seg2" id="dirSeg">
+      <button data-dir="1">Отложить</button><button data-dir="-1">Снять</button></div></div>` : ''}
+    <div class="amount is-zero" id="amtView">0</div>
+    <div class="keypad" id="keypad">
+      ${[1,2,3,4,5,6,7,8,9].map((n) => `<button class="key" data-k="${n}">${n}</button>`).join('')}
+      <button class="key key--fn" data-k=",">,</button>
+      <button class="key" data-k="0">0</button>
+      <button class="key key--fn" data-k="del" aria-label="Стереть">⌫</button>
+    </div>
+    <div class="field">
+      <div class="field__lbl">Когда</div>
+      <div class="chips chips--scroll" id="dateChips">
+        <button class="chip" data-d="0">Сегодня</button>
+        <button class="chip" data-d="-1">Вчера</button>
+        <input class="input" type="date" id="dateInput" style="width:auto;padding:8px 10px;font-size:14.5px">
+      </div>
+    </div>
+    <div class="field">
+      <div class="field__lbl">Заметка <span style="text-transform:none;font-weight:400">— необязательно</span></div>
+      ${isSave ? '' : `<div class="chips" id="noteChips" style="margin-bottom:8px">${['Зарплата', 'Аванс', 'Премия', 'Подработка'].map((t) => `<button class="chip" data-note="${t}">${t}</button>`).join('')}</div>`}
+      <input class="input" id="noteInput" placeholder="${isSave ? 'Например: на отпуск' : 'Например: зарплата'}" maxlength="120" autocomplete="off">
+    </div>
+    ${isEdit ? '<div class="sheet-actions"><button class="btn btn--danger" id="delBtn">Удалить</button></div>' : ''}`;
+  const footer = `<button class="btn" id="saveBtn">${isEdit ? 'Сохранить' : 'Добавить'}</button>`;
+
+  openSheet(html, (root) => {
+    const amtView = $('#amtView', root);
+    const noteInput = $('#noteInput', root);
+    const dateInput = $('#dateInput', root);
+    noteInput.value = draft.note || '';
+
+    const paintAmount = () => {
+      const c = cur();
+      const shown = draft.amountStr === '' ? '0' : draft.amountStr.replace('.', ',');
+      amtView.classList.toggle('is-zero', parseAmount(draft.amountStr) === 0);
+      amtView.innerHTML = c.after ? `${esc(shown)} <small>${c.sym}</small>` : `<small>${c.sym}</small>${esc(shown)}`;
+    };
+    const paintDate = () => {
+      $$('#dateChips .chip', root).forEach((ch) => ch.classList.toggle('is-on', iso(addDays(today, Number(ch.dataset.d))) === draft.date));
+      dateInput.value = draft.date;
+    };
+    const paintDir = () => $$('#dirSeg button', root).forEach((b) => b.classList.toggle('is-on', Number(b.dataset.dir) === draft.dir));
+    paintAmount(); paintDate(); paintDir();
+
+    $('#keypad', root).addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-k]'); if (!btn) return;
+      const k = btn.dataset.k; buzz(6);
+      if (k === 'del') draft.amountStr = draft.amountStr.slice(0, -1);
+      else if (k === ',') { if (!draft.amountStr.includes('.')) draft.amountStr = (draft.amountStr || '0') + '.'; }
+      else {
+        const [, dec] = draft.amountStr.split('.');
+        if (dec && dec.length >= 2) return;
+        if (draft.amountStr.replace('.', '').length >= 10) return;
+        draft.amountStr = draft.amountStr === '0' ? k : draft.amountStr + k;
+      }
+      paintAmount();
+    });
+    const dirSeg = $('#dirSeg', root);
+    if (dirSeg) dirSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dir]'); if (!b) return;
+      draft.dir = Number(b.dataset.dir); buzz(6); paintDir();
+    });
+    const noteChips = $('#noteChips', root);
+    if (noteChips) noteChips.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-note]'); if (!b) return;
+      noteInput.value = b.dataset.note; buzz(6);
+    });
+    $('#dateChips', root).addEventListener('click', (e) => {
+      const b = e.target.closest('.chip'); if (!b) return;
+      draft.date = iso(addDays(today, Number(b.dataset.d))); paintDate();
+    });
+    dateInput.addEventListener('change', () => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateInput.value)) { draft.date = dateInput.value; paintDate(); }
+    });
+
+    $('#saveBtn', root).addEventListener('click', () => {
+      const abs = parseAmount(draft.amountStr);
+      if (abs <= 0) { amtView.animate([{ transform: 'translateX(-7px)' }, { transform: 'translateX(7px)' }, { transform: 'none' }], { duration: 200 }); buzz(30); return; }
+      const amount = isSave ? abs * draft.dir : abs;
+      const note = noteInput.value.trim();
+      if (isEdit) Object.assign(existing, { amount, date: draft.date, note });
+      else list.push({ id: uid(), amount, date: draft.date, note, createdAt: Date.now() });
+      // показать месяц, в который записали
+      const d = fromIso(draft.date), now = new Date();
+      ui.bOffset = (d.getFullYear() - now.getFullYear()) * 12 + (d.getMonth() - now.getMonth());
+      save(); buzz(14); closeSheet(); render();
+      toast(isEdit ? 'Сохранено' : isSave ? (amount > 0 ? `В копилке +${money(abs)}` : `Из копилки −${money(abs)}`) : `Доход +${money(abs)}`);
+    });
+
+    const del = $('#delBtn', root);
+    if (del) del.addEventListener('click', () => {
+      const i = list.indexOf(existing); if (i === -1) return;
+      list.splice(i, 1);
+      save(); closeSheet(); render(); buzz(14);
+      toast('Удалено', 'Отменить', () => { list.push(existing); save(); render(); });
+    });
+  }, footer);
+}
+
+/** Обязательный платёж: название, иконка, обычная сумма, сумма и оплата в выбранном месяце */
+function billSheet(existing, preset) {
+  const isEdit = !!existing;
+  const r = budgetMonth();
+  const meta = isEdit ? billMeta(r.ym, existing.id) : {};
+  const draft = {
+    name: isEdit ? existing.name : (preset ? preset.name : ''),
+    emoji: isEdit ? existing.emoji : (preset ? preset.emoji : '🧾'),
+    paid: !!meta.paid,
+  };
+  const toStr = (v) => (v ? String(v / 100).replace('.', ',') : '');
+  const monthWord = MONTHS_PREP[r.from.getMonth()];   // «в ноябре»
+
+  const html = `
+    <div class="sheet__title"><span>${isEdit ? 'Платёж' : 'Новый платёж'}</span><button type="button" data-close>Закрыть</button></div>
+    <div class="field">
+      <div class="field__lbl">Название</div>
+      <input class="input" id="billName" placeholder="Например: Аренда" maxlength="40" autocomplete="off">
+    </div>
+    <div class="field">
+      <div class="field__lbl">Сколько обычно в месяц</div>
+      <input class="input" id="billAmt" type="text" inputmode="decimal" placeholder="0" autocomplete="off">
+    </div>
+    ${isEdit ? `<div class="field">
+      <div class="field__lbl">Сколько вышло в ${monthWord} <span style="text-transform:none;font-weight:400">— если отличается</span></div>
+      <input class="input" id="billMonthAmt" type="text" inputmode="decimal" placeholder="как обычно" autocomplete="off">
+    </div>` : ''}
+    <div class="switchrow" style="border:0">
+      <div><div class="switchrow__k">Оплачено в ${monthWord}</div></div>
+      <button class="check${draft.paid ? ' is-on' : ''}" id="billPaid" aria-label="Оплачено">✓</button>
+    </div>
+    <div class="field">
+      <div class="field__lbl">Иконка</div>
+      <div class="grid-emoji" id="billEmoji">${BILL_EMOJI.map((e) => `<button type="button" data-e="${e}">${e}</button>`).join('')}</div>
+    </div>
+    ${isEdit ? '<div class="sheet-actions"><button class="btn btn--danger" id="billDel">Больше не платить</button></div><div class="hint">Платёж исчезнет с этого месяца и дальше. Прошлые месяцы не изменятся.</div>' : ''}`;
+  const footer = `<button class="btn" id="billSave">${isEdit ? 'Сохранить' : 'Добавить платёж'}</button>`;
+
+  openSheet(html, (root) => {
+    const nameIn = $('#billName', root), amtIn = $('#billAmt', root), monthIn = $('#billMonthAmt', root);
+    nameIn.value = draft.name;
+    amtIn.value = isEdit ? toStr(existing.amount) : '';
+    if (monthIn && Number.isFinite(meta.amount)) monthIn.value = toStr(meta.amount);
+    const paint = () => {
+      $$('#billEmoji button', root).forEach((b) => b.classList.toggle('is-on', b.dataset.e === draft.emoji));
+      $('#billPaid', root).classList.toggle('is-on', draft.paid);
+    };
+    paint();
+    setTimeout(() => (draft.name ? amtIn : nameIn).focus(), 260);
+    $('#billEmoji', root).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-e]'); if (!b) return; draft.emoji = b.dataset.e; buzz(6); paint();
+    });
+    $('#billPaid', root).addEventListener('click', () => { draft.paid = !draft.paid; buzz(6); paint(); });
+
+    $('#billSave', root).addEventListener('click', () => {
+      const name = nameIn.value.trim();
+      const amount = Math.max(0, parseAmount(amtIn.value));
+      if (!name) { nameIn.focus(); return; }
+      if (!amount) { amtIn.focus(); amtIn.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 200 }); return; }
+      let bill = existing;
+      if (isEdit) Object.assign(existing, { name, amount, emoji: draft.emoji });
+      else { bill = { id: uid(), name, emoji: draft.emoji, amount, from: r.ym, to: null }; state.bills.push(bill); }
+      const monthAmt = monthIn && monthIn.value.trim() ? Math.max(0, parseAmount(monthIn.value)) : undefined;
+      setBillMeta(r.ym, bill.id, { amount: monthAmt !== undefined && monthAmt !== amount ? monthAmt : undefined, paid: draft.paid || undefined });
+      save(); buzz(14); closeSheet(); render(); toast(isEdit ? 'Сохранено' : 'Платёж добавлен');
+    });
+
+    const del = $('#billDel', root);
+    if (del) del.addEventListener('click', () => {
+      if (!confirm(`Убрать «${existing.name}» начиная с этого месяца? Прошлые месяцы останутся как были.`)) return;
+      const prev = ymOf(new Date(r.from.getFullYear(), r.from.getMonth() - 1, 1));
+      if (prev < existing.from) {
+        state.bills = state.bills.filter((b) => b.id !== existing.id);
+        Object.values(state.billMonths).forEach((m) => { delete m[existing.id]; });
+      } else existing.to = prev;
+      save(); closeSheet(); render(); toast('Платёж убран');
+    });
+  }, footer);
+}
+
 /* ==================================================================== */
 /*                            НАСТРОЙКИ                                 */
 /* ==================================================================== */
@@ -901,11 +1300,13 @@ function settingsSheet() {
       downloadFile(`money-backup-${iso(new Date())}.json`, JSON.stringify(state, null, 2), 'application/json');
     });
     $('#expCsv', body).addEventListener('click', () => {
-      const rows = [['Дата', 'Категория', 'Сумма', 'Валюта', 'Заметка']];
-      state.expenses.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((e) => {
-        const c = catById(e.categoryId);
-        rows.push([e.date, c ? c.name : 'Без категории', (e.amount / 100).toFixed(2), state.settings.currency, e.note || '']);
-      });
+      const rows = [['Дата', 'Тип', 'Категория', 'Сумма', 'Валюта', 'Заметка']];
+      const all = [
+        ...state.expenses.map((e) => { const c = catById(e.categoryId); return [e.date, 'Трата', c ? c.name : 'Без категории', e.amount, e.note]; }),
+        ...state.incomes.map((e) => [e.date, 'Доход', '', e.amount, e.note]),
+        ...state.savings.map((e) => [e.date, e.amount > 0 ? 'Отложено' : 'Снято из копилки', '', Math.abs(e.amount), e.note]),
+      ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      all.forEach(([d, t, c, a, n]) => rows.push([d, t, c, (a / 100).toFixed(2), state.settings.currency, n || '']));
       const csv = '﻿' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n');
       downloadFile(`money-${iso(new Date())}.csv`, csv, 'text/csv');
     });
@@ -928,7 +1329,7 @@ function settingsSheet() {
     });
 
     $('#wipe', body).addEventListener('click', () => {
-      if (!confirm('Удалить все траты и вернуть категории по умолчанию? Отменить будет нельзя.')) return;
+      if (!confirm('Удалить все траты, доходы, платежи, копилку и вернуть категории по умолчанию? Отменить будет нельзя.')) return;
       if (!confirm('Точно? Лучше сначала выгрузить копию.')) return;
       state = defaultState(); save(); closeSheet(); render(); toast('Всё очищено');
     });
@@ -990,7 +1391,9 @@ $('#tabbar').addEventListener('click', (e) => {
 });
 ['#prevPeriod', '#prevPeriod2'].forEach((s) => $(s).addEventListener('click', () => { ui.offset -= 1; buzz(6); render(); }));
 ['#nextPeriod', '#nextPeriod2'].forEach((s) => $(s).addEventListener('click', () => { ui.offset = Math.min(0, ui.offset + 1); buzz(6); render(); }));
-$('#fab').addEventListener('click', () => { buzz(10); expenseSheet(null); });
+$('#fab').addEventListener('click', () => { buzz(10); if (ui.view === 'budget') addChooserSheet(); else expenseSheet(null); });
+$('#bPrev').addEventListener('click', () => { ui.bOffset -= 1; buzz(6); render(); });
+$('#bNext').addEventListener('click', () => { ui.bOffset += 1; buzz(6); render(); });
 $('#btnSettings').addEventListener('click', () => settingsSheet());
 $('#sheetBackdrop').addEventListener('click', closeSheet);
 
@@ -1009,7 +1412,26 @@ document.addEventListener('click', (e) => {
   const catDetail = e.target.closest('[data-cat-detail]');
   if (catDetail) { buzz(8); categoryDetailSheet(catDetail.dataset.catDetail); return; }
 
-  if (e.target.closest('#addCatBtn')) { buzz(8); categorySheet(null); }
+  if (e.target.closest('#addCatBtn')) { buzz(8); categorySheet(null); return; }
+
+  const add = e.target.closest('[data-add]');
+  if (add) { buzz(8); if (add.dataset.add === 'bill') billSheet(null); else entrySheet(add.dataset.add, null); return; }
+  const preset = e.target.closest('[data-bill-preset]');
+  if (preset) { buzz(8); billSheet(null, BILL_PRESETS[Number(preset.dataset.billPreset)]); return; }
+  const paid = e.target.closest('[data-bill-paid]');
+  if (paid) {
+    const ym = budgetMonth().ym, id = paid.dataset.billPaid;
+    setBillMeta(ym, id, { paid: !billMeta(ym, id).paid || undefined });
+    buzz(12); save(); render(); return;
+  }
+  const billEdit = e.target.closest('[data-bill-edit]');
+  if (billEdit) { const b = state.bills.find((x) => x.id === billEdit.dataset.billEdit); if (b) { buzz(8); billSheet(b); } return; }
+  const entry = e.target.closest('[data-entry]');
+  if (entry) {
+    const [kind, id] = entry.dataset.entry.split(':');
+    const item = (kind === 'saving' ? state.savings : state.incomes).find((x) => x.id === id);
+    if (item) { buzz(8); entrySheet(kind, item); }
+  }
 });
 
 document.addEventListener('keydown', (e) => {
@@ -1025,11 +1447,12 @@ document.addEventListener('keydown', (e) => {
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
   }, { passive: true });
   el.addEventListener('touchend', (e) => {
-    if (x0 === null || ui.period === 'all' || ui.view === 'cats') { x0 = null; return; }
+    if (x0 === null || ui.view === 'cats' || (ui.period === 'all' && ui.view !== 'budget')) { x0 = null; return; }
     const dx = e.changedTouches[0].clientX - x0;
     const dy = e.changedTouches[0].clientY - y0;
     x0 = null;
     if (Math.abs(dx) < 70 || Math.abs(dy) > 45) return;
+    if (ui.view === 'budget') { ui.bOffset += dx > 0 ? -1 : 1; buzz(8); render(); return; }
     if (dx > 0) { ui.offset -= 1; buzz(8); render(); }
     else if (ui.offset < 0) { ui.offset += 1; buzz(8); render(); }
   }, { passive: true });

@@ -23,6 +23,7 @@
   <!-- ШАПКА -->
   <header class="topbar">
     <div class="topbar__row">
+      <div class="topbar__title" id="budgetHead" hidden>Бюджет на месяц</div>
       <div class="segmented" id="periodSeg" role="tablist" aria-label="Период">
         <button class="segmented__btn" data-period="day" role="tab">День</button>
         <button class="segmented__btn" data-period="week" role="tab">Неделя</button>
@@ -64,6 +65,29 @@
       <div id="listBody"></div>
     </section>
 
+    <!-- ЭКРАН: БЮДЖЕТ -->
+    <section class="view" id="view-budget" hidden>
+      <div class="hero">
+        <div class="hero__top">
+          <div>
+            <div class="hero__label" id="bLabel">Ноябрь · свободно</div>
+            <div class="hero__sum" id="bFree">$0</div>
+          </div>
+          <div class="stepper">
+            <button class="icon-btn" id="bPrev" aria-label="Предыдущий месяц">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button class="icon-btn" id="bNext" aria-label="Следующий месяц">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="hero__meta" id="bMeta"></div>
+        <div class="split" id="bSplit"></div>
+      </div>
+      <div id="budgetBody"></div>
+    </section>
+
     <!-- ЭКРАН: ОТЧЁТ -->
     <section class="view" id="view-report" hidden>
       <div class="hero">
@@ -101,6 +125,7 @@
   <!-- НИЖНЯЯ НАВИГАЦИЯ -->
   <nav class="tabbar" id="tabbar">
     <button class="tabbar__btn is-active" data-view="list">Расходы</button>
+    <button class="tabbar__btn" data-view="budget">Бюджет</button>
     <button class="tabbar__btn" data-view="report">Отчёт</button>
     <button class="tabbar__btn" data-view="cats">Категории</button>
   </nav>
