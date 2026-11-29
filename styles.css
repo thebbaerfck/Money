@@ -381,3 +381,4 @@ select.input{background-image:linear-gradient(45deg,transparent 50%,var(--text-3
 .check .ic{stroke-width:3}
 .sheet__title .ic-txt{gap:10px}
 
+.month-warn{margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--c-orange-b);color:var(--c-orange-f);font-size:13.5px;line-height:1.4}

@@ -7,7 +7,7 @@
 /* ---------------------------------------------------------------- утиль */
 const $  = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-const APP_VERSION = 10;   // меняется вместе с кэшем в sw.js — видно в настройках
+const APP_VERSION = 11;   // меняется вместе с кэшем в sw.js — видно в настройках
 const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
   : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 /** убрать записи-двойники с одинаковым id (оставляем первую) */
@@ -1002,6 +1002,9 @@ const BILL_PRESETS = [
 ];
 
 const MONTHS_PREP = ['январе','феврале','марте','апреле','мае','июне','июле','августе','сентябре','октябре','ноябре','декабре'];
+/** на сколько месяцев дата отстоит от текущего (для ui.bOffset) */
+const monthOffsetOf = (isoDate) => { const d = fromIso(isoDate), now = new Date(); return (d.getFullYear() - now.getFullYear()) * 12 + (d.getMonth() - now.getMonth()); };
+const monthPrep = (isoDate) => MONTHS_PREP[fromIso(isoDate).getMonth()];
 const ymOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 function budgetMonth() {
   const now = new Date();
@@ -1044,6 +1047,7 @@ function renderBudget() {
   const c0 = { cents: false };
 
   $('#bLabel').textContent = `${r.label} · свободно`;
+  $('#budgetHead').textContent = `Бюджет · ${r.label}`;
   const freeEl = $('#bFree');
   freeEl.textContent = money(m.free, c0);
   freeEl.classList.toggle('is-neg', m.free < 0);
@@ -1105,6 +1109,17 @@ function renderBudget() {
   html += m.incomes.length
     ? `<div class="card">${m.incomes.map((e) => entryRow(e, 'income')).join('')}</div>`
     : `<div class="hint">Зарплата, аванс, подработка — всё, что пришло в этом месяце.</div>`;
+  // чтобы доход, записанный на другой месяц, не «терялся»
+  const near = [-1, 1].map((dlt) => {
+    const from = new Date(r.from.getFullYear(), r.from.getMonth() + dlt, 1);
+    const rr = { from, to: new Date(from.getFullYear(), from.getMonth() + 1, 1) };
+    const list = inMonth(state.incomes, rr);
+    return { dlt, from, total: sum(list), n: list.length };
+  }).filter((x) => x.n > 0);
+  if (near.length) {
+    html += `<div class="chips chips--quick" style="padding-top:8px">${near.map((x) =>
+      `<button class="chip" data-goto-month="${x.dlt}">${x.dlt < 0 ? '←' : ''} В ${MONTHS_PREP[x.from.getMonth()]}: ${money(x.total, c0)} · ${x.n} ${plural(x.n, 'доход', 'дохода', 'доходов')} ${x.dlt > 0 ? '→' : ''}</button>`).join('')}</div>`;
+  }
 
   // Обязательные платежи
   const left = m.billsTotal - m.billsPaid;
@@ -1210,6 +1225,7 @@ function entrySheet(kind, existing, preset) {
         <button class="chip" data-d="-1">Вчера</button>
         <input class="input" type="date" id="dateInput" style="width:auto;padding:8px 10px;font-size:14.5px">
       </div>
+      <div class="month-warn" id="monthHint" hidden></div>
     </div>
     <div class="field">
       <div class="field__lbl">Заметка <span style="text-transform:none;font-weight:400">— необязательно</span></div>
@@ -1234,6 +1250,10 @@ function entrySheet(kind, existing, preset) {
     const paintDate = () => {
       $$('#dateChips .chip', root).forEach((ch) => ch.classList.toggle('is-on', iso(addDays(today, Number(ch.dataset.d))) === draft.date));
       dateInput.value = draft.date;
+      const hint = $('#monthHint', root);
+      const other = monthOffsetOf(draft.date) !== ui.bOffset;
+      hint.hidden = !other;
+      if (other) hint.textContent = `Это дата в ${monthPrep(draft.date)}, а сейчас открыт ${r.label.toLowerCase()}. Запись будет видна в ${monthPrep(draft.date)}, не здесь.`;
     };
     const DIR_HINT = {
       '1': 'Из денег этого месяца — вычтется из свободных.',
@@ -1295,13 +1315,15 @@ function entrySheet(kind, existing, preset) {
             createdAt: isEdit ? existing.createdAt : Date.now(), ...(initial ? { initial: true } : {}) });
         }
       });
-      // показать месяц, в который записали
-      const d = fromIso(draft.date), now = new Date();
-      ui.bOffset = (d.getFullYear() - now.getFullYear()) * 12 + (d.getMonth() - now.getMonth());
+      // остаёмся в открытом месяце; если запись ушла в другой — говорим об этом прямо
+      const otherMonth = monthOffsetOf(draft.date) !== ui.bOffset;
       buzz(14); closeSheet(); render();
       const undoAdd = () => { commit((st) => { const arr = isSave ? st.savings : st.incomes; const i = arr.findIndex((x) => x.id === newId); if (i !== -1) arr.splice(i, 1); }); render(); };
-      if (isEdit) toast('Сохранено');
-      else toast(isSave ? (amount > 0 ? `В копилке +${money(abs)}` : `Из копилки −${money(abs)}`) : `Доход +${money(abs)}`, 'Отменить', undoAdd);
+      const what = isSave ? (amount > 0 ? `В копилку +${money(abs)}` : `Из копилки −${money(abs)}`) : `Доход +${money(abs)}`;
+      const showIt = () => { ui.bOffset = monthOffsetOf(draft.date); render(); };
+      if (otherMonth) toast(`${isEdit ? 'Сохранено' : what} — смотри в ${monthPrep(draft.date)}`, 'Показать', showIt);
+      else if (isEdit) toast('Сохранено');
+      else toast(what, 'Отменить', undoAdd);
     });
 
     const del = $('#delBtn', root);
@@ -1586,6 +1608,9 @@ document.addEventListener('click', (e) => {
   if (catDetail) { buzz(8); categoryDetailSheet(catDetail.dataset.catDetail); return; }
 
   if (e.target.closest('#addCatBtn')) { buzz(8); categorySheet(null); return; }
+
+  const go = e.target.closest('[data-goto-month]');
+  if (go) { ui.bOffset += Number(go.dataset.gotoMonth); buzz(8); $('#scroll').scrollTop = 0; render(); return; }
 
   const add = e.target.closest('[data-add]');
   if (add) { buzz(8); if (add.dataset.add === 'bill') billSheet(null); else entrySheet(add.dataset.add, null); return; }
