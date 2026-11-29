@@ -995,6 +995,9 @@ function renderBudget() {
   } else if (!m.income) {
     meta.push('<span>Добавь доход — посчитаю, сколько остаётся на жизнь</span>');
   }
+  // сколько всего накоплено — видно сразу, тап открывает «Отложить»
+  const piggy = piggyTotal();
+  meta.push(`<button class="piggy" data-add="saving">🐷 В копилке <b>${money(piggy, c0)}</b>${m.saved > 0 ? ` <span class="piggy__d">+${money(m.saved, c0)} за месяц</span>` : ''}</button>`);
   $('#bMeta').innerHTML = meta.join('');
 
   // полоса: куда ушёл доход
@@ -1027,6 +1030,7 @@ function renderBudget() {
     <div class="flow__row"><span>${m.saved >= 0 ? 'Отложено' : 'Взято из копилки'}</span><b>${signed(Math.abs(m.saved), m.saved >= 0 ? '−' : '+')}</b></div>
     <div class="flow__row"><span>Повседневные траты</span><b>${signed(m.spent, '−')}</b></div>
     <div class="flow__row flow__row--total"><span>Свободно</span><b class="${m.free < 0 ? 'neg' : ''}">${money(m.free, c0)}</b></div>
+    <div class="flow__row"><span>🐷 Всего в копилке</span><b class="pos">${money(piggy, c0)}</b></div>
   </div>`;
 
   // Доход

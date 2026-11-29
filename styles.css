@@ -363,3 +363,6 @@ select.input{background-image:linear-gradient(45deg,transparent 50%,var(--text-3
 .seg2 button{flex:1;padding:8px 0;border-radius:8px;font-size:14.5px;font-weight:500;color:var(--text-2)}
 .seg2 button.is-on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:var(--shadow-sm)}
 .chips--quick{padding:0 16px 10px}
+.piggy{flex-basis:100%;text-align:left;margin-top:6px;padding:8px 12px;border-radius:10px;background:var(--c-green-b);color:var(--c-green-f);font-size:14px;font-weight:500}
+.piggy b{font-weight:700;color:inherit}
+.piggy__d{opacity:.75;font-weight:500}
