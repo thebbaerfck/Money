@@ -29,25 +29,46 @@ const CURRENCIES = [
 
 /* ------------------------------------------------------- цвета/иконки */
 const COLORS = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red', 'teal'];
-const EMOJI = ['🍔','🛒','🚕','🏠','🎉','👕','💊','📱','🎁','💳','✈️','☕️','🍺','⛽️','🐶','📚','💇','🏋️','🎮','🧴','🧾','🚌','🚗','🍎','🍕','🎬','💻','🔧','🌐','💸','🪙','📦'];
+/* иконки для категорий (сами svg — в icons.js) */
+const CAT_ICONS = ['shopping-cart','utensils','coffee','pizza','apple','beer','car-taxi-front','bus','car','fuel','plane','house',
+  'party-popper','film','gamepad-2','music','shirt','scissors','sparkles','pill','heart-pulse','dumbbell','smartphone','laptop',
+  'wifi','globe','tv','gift','credit-card','book-open','graduation-cap','dog','baby','wrench','receipt','banknote','coins','package'];
+
+/* старые данные хранили эмодзи — переводим в иконки */
+const EMOJI_TO_ICON = {
+  '🍔':'utensils','🛒':'shopping-cart','🚕':'car-taxi-front','🏠':'house','🎉':'party-popper','👕':'shirt','💊':'pill',
+  '📱':'smartphone','🎁':'gift','💳':'credit-card','✈':'plane','☕':'coffee','🍺':'beer','⛽':'fuel','🐶':'dog',
+  '📚':'book-open','💇':'scissors','🏋':'dumbbell','🎮':'gamepad-2','🧴':'sparkles','🧾':'receipt','🚌':'bus','🚗':'car',
+  '🍎':'apple','🍕':'pizza','🎬':'film','💻':'laptop','🔧':'wrench','🌐':'globe','💸':'banknote','🪙':'coins','📦':'package',
+  '💡':'lightbulb','💧':'droplet','🔥':'flame','📺':'tv','🏦':'landmark','🎓':'graduation-cap','👶':'baby','🛡':'shield',
+};
+function toIcon(obj, fallback) {
+  if (obj && ICONS[obj.icon]) return obj.icon;
+  const e = obj && obj.emoji ? String(obj.emoji).replace(/\uFE0F/g, '') : '';
+  return EMOJI_TO_ICON[e] || fallback;
+}
+/** svg-иконка; цвет берётся из currentColor */
+function icon(name, size = 18) {
+  return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.package}</svg>`;
+}
 
 const DEFAULT_CATEGORIES = [
-  { name: 'Продукты',     emoji: '🛒', color: 'green'  },
-  { name: 'Кафе и еда',   emoji: '🍔', color: 'orange' },
-  { name: 'Транспорт',    emoji: '🚕', color: 'blue'   },
-  { name: 'Жильё',        emoji: '🏠', color: 'brown'  },
-  { name: 'Развлечения',  emoji: '🎉', color: 'purple' },
-  { name: 'Здоровье',     emoji: '💊', color: 'red'    },
-  { name: 'Одежда',       emoji: '👕', color: 'pink'   },
-  { name: 'Связь',        emoji: '📱', color: 'teal'   },
-  { name: 'Подписки',     emoji: '💳', color: 'yellow' },
-  { name: 'Прочее',       emoji: '📦', color: 'gray'   },
+  { name: 'Продукты',     icon: 'shopping-cart', color: 'green'  },
+  { name: 'Кафе и еда',   icon: 'utensils', color: 'orange' },
+  { name: 'Транспорт',    icon: 'car-taxi-front', color: 'blue'   },
+  { name: 'Жильё',        icon: 'house', color: 'brown'  },
+  { name: 'Развлечения',  icon: 'party-popper', color: 'purple' },
+  { name: 'Здоровье',     icon: 'pill', color: 'red'    },
+  { name: 'Одежда',       icon: 'shirt', color: 'pink'   },
+  { name: 'Связь',        icon: 'smartphone', color: 'teal'   },
+  { name: 'Подписки',     icon: 'credit-card', color: 'yellow' },
+  { name: 'Прочее',       icon: 'package', color: 'gray'   },
 ];
 
 /* ---------------------------------------------------- способ оплаты */
 const PAY = {
-  card: { label: 'Карта',    ico: '💳' },
-  cash: { label: 'Наличные', ico: '💵' },
+  card: { label: 'Карта',    icon: 'credit-card' },
+  cash: { label: 'Наличные', icon: 'banknote' },
 };
 const payOf = (e) => (e.method && PAY[e.method]) || null;
 
@@ -60,7 +81,7 @@ const defaultState = () => ({
   expenses: [],
   incomes: [],          // доходы: { id, amount, date, note, createdAt }
   savings: [],          // копилка: amount > 0 — отложил, < 0 — снял
-  bills: [],            // обязательные платежи: { id, name, emoji, amount, from: 'YYYY-MM', to: 'YYYY-MM'|null }
+  bills: [],            // обязательные платежи: { id, name, icon, amount, from: 'YYYY-MM', to: 'YYYY-MM'|null }
   billMonths: {},       // { 'YYYY-MM': { billId: { amount?, paid? } } }
   settings: {
     currency: 'USD',
@@ -92,13 +113,13 @@ function load() {
     st.savings = cleanEntries(parsed.savings, true);
     st.bills = (Array.isArray(parsed.bills) ? parsed.bills : [])
       .filter((b) => b && b.id && b.name && Number.isFinite(b.amount))
-      .map((b) => ({ id: b.id, name: String(b.name).slice(0, 40), emoji: b.emoji || '🧾', amount: Math.max(0, Math.round(b.amount)),
+      .map((b) => ({ id: b.id, name: String(b.name).slice(0, 40), icon: toIcon(b, 'receipt'), amount: Math.max(0, Math.round(b.amount)),
         from: /^\d{4}-\d{2}$/.test(b.from || '') ? b.from : '2000-01', to: /^\d{4}-\d{2}$/.test(b.to || '') ? b.to : null }));
     st.billMonths = parsed.billMonths && typeof parsed.billMonths === 'object' ? parsed.billMonths : {};
     // подчистка мусора
     st.categories = st.categories
       .filter((c) => c && c.id && c.name)
-      .map((c) => ({ id: c.id, name: String(c.name), emoji: c.emoji || '📦', color: COLORS.includes(c.color) ? c.color : 'gray' }));
+      .map((c) => ({ id: c.id, name: String(c.name), icon: toIcon(c, 'package'), color: COLORS.includes(c.color) ? c.color : 'gray' }));
     st.expenses = st.expenses
       .filter((e) => e && e.id && Number.isFinite(e.amount) && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
       .map((e) => ({
@@ -297,7 +318,7 @@ function renderHero(range, list, total) {
   }
   const bm = byMethod(list);
   if (bm.card && bm.cash) {
-    parts.push(`<span>💳 <b>${money(bm.card, { cents: false })}</b> · 💵 <b>${money(bm.cash, { cents: false })}</b></span>`);
+    parts.push(`<span class="ic-txt">${icon('credit-card', 14)} <b>${money(bm.card, { cents: false })}</b></span><span class="ic-txt">${icon('banknote', 14)} <b>${money(bm.cash, { cents: false })}</b></span>`);
   }
   const metaHtml = parts.join('');
   $('#heroMeta').innerHTML = metaHtml;
@@ -344,10 +365,10 @@ function renderList(range, list) {
   const body = $('#listBody');
   if (!list.length) {
     body.innerHTML = !state.expenses.length
-      ? emptyBlock('🧾', 'Пока пусто', 'Жми плюс и запиши первую трату. Заносить лучше сразу, а не вечером по памяти.')
+      ? emptyBlock('receipt', 'Пока пусто', 'Жми плюс и запиши первую трату. Заносить лучше сразу, а не вечером по памяти.')
       : range.kind === 'day'
-        ? emptyBlock('🗓', 'За этот день ничего', 'Либо день был бесплатный, либо трата ещё не записана. Стрелками можно уйти на день назад.')
-        : emptyBlock('🗓', 'За этот период пусто', 'Полистай стрелками назад или переключи период сверху.');
+        ? emptyBlock('calendar', 'За этот день ничего', 'Либо день был бесплатный, либо трата ещё не записана. Стрелками можно уйти на день назад.')
+        : emptyBlock('calendar', 'За этот период пусто', 'Полистай стрелками назад или переключи период сверху.');
     return;
   }
   const groups = new Map();
@@ -364,7 +385,7 @@ function renderList(range, list) {
       const c = catById(e.categoryId);
       const color = c ? c.color : 'gray';
       html += `<button class="row" data-edit="${e.id}">
-        <span class="row__ico" style="background:var(--c-${color}-b)">${esc(c ? c.emoji : '📦')}</span>
+        <span class="row__ico" style="background:var(--c-${color}-b);color:var(--c-${color}-f)">${icon(c ? c.icon : 'package')}</span>
         <span class="row__main">
           <span class="row__title">${esc(e.note || (c ? c.name : 'Без категории'))}</span>
           ${rowSub(e, c)}
@@ -381,7 +402,7 @@ function rowSub(e, c) {
   const pm = payOf(e);
   const parts = [];
   if (e.note && c) parts.push(esc(c.name));
-  if (pm) parts.push(`${pm.ico} ${pm.label}`);
+  if (pm) parts.push(`<span class="ic-txt">${icon(pm.icon, 13)} ${pm.label}</span>`);
   return parts.length ? `<span class="row__sub">${parts.join(' · ')}</span>` : '';
 }
 
@@ -393,7 +414,7 @@ function byMethod(list) {
 }
 
 const emptyBlock = (ico, title, text) =>
-  `<div class="empty"><div class="empty__ico">${ico}</div><div class="empty__title">${esc(title)}</div><div class="empty__text">${esc(text)}</div></div>`;
+  `<div class="empty"><div class="empty__ico">${icon(ico, 34)}</div><div class="empty__title">${esc(title)}</div><div class="empty__text">${esc(text)}</div></div>`;
 
 /* ---------------------------------------------------------- отчёт */
 function byCategory(list) {
@@ -410,7 +431,7 @@ function byCategory(list) {
 function renderReport(range, list, total) {
   const body = $('#reportBody');
   if (!list.length) {
-    body.innerHTML = emptyBlock('📊', 'Считать нечего', 'Добавь хотя бы одну трату — здесь появится разбивка по категориям.');
+    body.innerHTML = emptyBlock('chart-pie', 'Считать нечего', 'Добавь хотя бы одну трату — здесь появится разбивка по категориям.');
     return;
   }
   const rows = byCategory(list);
@@ -440,7 +461,7 @@ function renderReport(range, list, total) {
     const pct = Math.round((r.total / total) * 100);
     html += `<button class="bar" data-cat-detail="${r.cat ? r.cat.id : 'none'}">
       <span class="bar__top">
-        <span class="bar__dot" style="background:var(--c-${color}-b)">${esc(r.cat ? r.cat.emoji : '📦')}</span>
+        <span class="bar__dot" style="background:var(--c-${color}-b);color:var(--c-${color}-f)">${icon(r.cat ? r.cat.icon : 'package', 15)}</span>
         <span class="bar__name">${esc(r.cat ? r.cat.name : 'Без категории')}</span>
         <span class="bar__val">${money(r.total, { cents: false })}</span>
       </span>
@@ -461,7 +482,7 @@ function renderReport(range, list, total) {
       const color = k === 'cash' ? 'green' : k === 'card' ? 'blue' : 'gray';
       html += `<div class="bar">
         <span class="bar__top">
-          <span class="bar__dot" style="background:var(--surface-2)">${pm ? pm.ico : '❔'}</span>
+          <span class="bar__dot" style="background:var(--c-${color}-b);color:var(--c-${color}-f)">${icon(pm ? pm.icon : 'circle-help', 15)}</span>
           <span class="bar__name">${pm ? pm.label : 'Не указано'}</span>
           <span class="bar__val">${money(v, { cents: false })}</span>
         </span>
@@ -479,7 +500,7 @@ function renderReport(range, list, total) {
     const c = catById(e.categoryId);
     const color = c ? c.color : 'gray';
     html += `<button class="row" data-edit="${e.id}">
-      <span class="row__ico" style="background:var(--c-${color}-b)">${esc(c ? c.emoji : '📦')}</span>
+      <span class="row__ico" style="background:var(--c-${color}-b);color:var(--c-${color}-f)">${icon(c ? c.icon : 'package')}</span>
       <span class="row__main">
         <span class="row__title">${esc(e.note || (c ? c.name : 'Без категории'))}</span>
         <span class="row__sub">${esc(humanDay(fromIso(e.date)))}${c && e.note ? ' · ' + esc(c.name) : ''}</span>
@@ -529,7 +550,7 @@ function renderCats(range) {
     const t = totalsById.get(c.id) || 0;
     const pct = total > 0 ? Math.round((t / total) * 100) : 0;
     html += `<button class="catrow" data-cat-edit="${c.id}">
-      <span class="catrow__ico" style="background:var(--c-${c.color}-b)">${esc(c.emoji)}</span>
+      <span class="catrow__ico" style="background:var(--c-${c.color}-b);color:var(--c-${c.color}-f)">${icon(c.icon, 19)}</span>
       <span class="catrow__name">${esc(c.name)}</span>
       <span class="catrow__sum">${t ? money(t, { cents: false }) + ' · ' + pct + '%' : '—'}</span>
       <span class="catrow__chev"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -537,7 +558,7 @@ function renderCats(range) {
   });
   html += `</div>
   <div class="btnrow" style="padding-top:8px"><button class="btn btn--ghost" id="addCatBtn">+ Новая категория</button></div>
-  <div class="hint">Категорию можно переименовать, поменять ей эмодзи и цвет. При удалении траты не пропадут — они переедут в «Прочее».</div>`;
+  <div class="hint">Категорию можно переименовать, поменять ей иконку и цвет. При удалении траты не пропадут — они переедут в «Прочее».</div>`;
   $('#catsBody').innerHTML = html;
 }
 
@@ -627,7 +648,7 @@ function expenseSheet(existing) {
     <div class="field">
       <div class="field__lbl">Оплата</div>
       <div class="seg2" id="paySeg">${Object.entries(PAY).map(([k, v]) =>
-        `<button type="button" data-pay="${k}">${v.ico} ${v.label}</button>`).join('')}</div>
+        `<button type="button" class="ic-txt" data-pay="${k}">${icon(v.icon, 16)} ${v.label}</button>`).join('')}</div>
     </div>
     <div class="field">
       <div class="field__lbl">Когда</div>
@@ -660,7 +681,7 @@ function expenseSheet(existing) {
     function paintCats() {
       $('#catChips', body).innerHTML = state.categories.map((c) => `
         <button class="chip chip--cat${c.id === draft.categoryId ? ' is-on' : ''}" data-cat="${c.id}"
-          style="background:var(--c-${c.color}-b);color:var(--c-${c.color}-f)">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')
+          style="background:var(--c-${c.color}-b);color:var(--c-${c.color}-f)">${icon(c.icon, 15)} ${esc(c.name)}</button>`).join('')
         + '<button class="chip" data-new-cat>＋ Категория</button>';
     }
     function paintPay() {
@@ -812,8 +833,8 @@ function deleteExpense(id) {
 function categorySheet(existing, onCreated) {
   const isEdit = !!existing;
   const draft = existing
-    ? { name: existing.name, emoji: existing.emoji, color: existing.color }
-    : { name: '', emoji: EMOJI[Math.floor(Math.random() * 12)], color: COLORS[Math.floor(Math.random() * COLORS.length)] };
+    ? { name: existing.name, icon: existing.icon, color: existing.color }
+    : { name: '', icon: CAT_ICONS[Math.floor(Math.random() * 12)], color: COLORS[Math.floor(Math.random() * COLORS.length)] };
 
   const html = `
     <div class="sheet__title">
@@ -825,8 +846,8 @@ function categorySheet(existing, onCreated) {
       <input class="input" id="catName" placeholder="Например: Кофе" maxlength="30" autocomplete="off">
     </div>
     <div class="field">
-      <div class="field__lbl">Эмодзи</div>
-      <div class="grid-emoji" id="emojiGrid">${EMOJI.map((e) => `<button type="button" data-e="${e}">${e}</button>`).join('')}</div>
+      <div class="field__lbl">Иконка</div>
+      <div class="grid-emoji" id="emojiGrid">${CAT_ICONS.map((e) => `<button type="button" data-e="${e}" aria-label="${e}">${icon(e, 20)}</button>`).join('')}</div>
     </div>
     <div class="field">
       <div class="field__lbl">Цвет</div>
@@ -841,7 +862,7 @@ function categorySheet(existing, onCreated) {
     const nameInput = $('#catName', body);
     nameInput.value = draft.name;
     const paint = () => {
-      $$('#emojiGrid button', body).forEach((b) => b.classList.toggle('is-on', b.dataset.e === draft.emoji));
+      $$('#emojiGrid button', body).forEach((b) => b.classList.toggle('is-on', b.dataset.e === draft.icon));
       $$('#colorGrid button', body).forEach((b) => b.classList.toggle('is-on', b.dataset.c === draft.color));
     };
     paint();
@@ -849,7 +870,7 @@ function categorySheet(existing, onCreated) {
 
     $('#emojiGrid', body).addEventListener('click', (e) => {
       const b = e.target.closest('[data-e]'); if (!b) return;
-      draft.emoji = b.dataset.e; buzz(6); paint();
+      draft.icon = b.dataset.e; buzz(6); paint();
     });
     $('#colorGrid', body).addEventListener('click', (e) => {
       const b = e.target.closest('[data-c]'); if (!b) return;
@@ -862,10 +883,10 @@ function categorySheet(existing, onCreated) {
         [{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }],
         { duration: 200 }); return; }
       if (isEdit) {
-        Object.assign(existing, { name, emoji: draft.emoji, color: draft.color });
+        Object.assign(existing, { name, icon: draft.icon, color: draft.color });
         save(); closeSheet(); render(); toast('Категория обновлена');
       } else {
-        const cat = { id: uid(), name, emoji: draft.emoji, color: draft.color };
+        const cat = { id: uid(), name, icon: draft.icon, color: draft.color };
         state.categories.push(cat);
         save(); render();
         // если категорию создавали прямо из формы траты — возвращаемся в неё,
@@ -884,7 +905,7 @@ function categorySheet(existing, onCreated) {
       if (!confirm(msg)) return;
       let fallback = state.categories.find((c) => c.name === 'Прочее' && c.id !== existing.id);
       if (used.length && !fallback) {
-        fallback = { id: uid(), name: 'Прочее', emoji: '📦', color: 'gray' };
+        fallback = { id: uid(), name: 'Прочее', icon: 'package', color: 'gray' };
         state.categories.push(fallback);
       }
       used.forEach((e) => { e.categoryId = fallback.id; });
@@ -903,7 +924,7 @@ function categoryDetailSheet(catId) {
   const total = sum(list);
   const html = `
     <div class="sheet__title">
-      <span>${esc(c ? c.emoji + ' ' + c.name : 'Без категории')}</span>
+      <span class="ic-txt">${c ? `<span class="bar__dot" style="background:var(--c-${c.color}-b);color:var(--c-${c.color}-f)">${icon(c.icon, 15)}</span>` : ''}${esc(c ? c.name : 'Без категории')}</span>
       <button type="button" data-close>Закрыть</button>
     </div>
     <div style="padding:0 18px 6px">
@@ -926,14 +947,14 @@ function categoryDetailSheet(catId) {
 /* ==================================================================== */
 /*                     БЮДЖЕТ: ДОХОД, ПЛАТЕЖИ, КОПИЛКА                  */
 /* ==================================================================== */
-const BILL_EMOJI = ['🏠','💡','💧','🔥','🌐','📱','📺','💳','🏦','🚗','🚌','🏋️','🎓','👶','🐶','🧾','🛡️','💊'];
+const BILL_ICONS = ['house','lightbulb','droplet','flame','wifi','smartphone','tv','credit-card','landmark','car','bus','dumbbell','graduation-cap','baby','dog','receipt','shield','pill'];
 const BILL_PRESETS = [
-  { name: 'Аренда', emoji: '🏠' },
-  { name: 'Коммуналка', emoji: '💡' },
-  { name: 'Интернет', emoji: '🌐' },
-  { name: 'Связь', emoji: '📱' },
-  { name: 'Кредит', emoji: '🏦' },
-  { name: 'Подписки', emoji: '📺' },
+  { name: 'Аренда', icon: 'house' },
+  { name: 'Коммуналка', icon: 'lightbulb' },
+  { name: 'Интернет', icon: 'wifi' },
+  { name: 'Связь', icon: 'smartphone' },
+  { name: 'Кредит', icon: 'landmark' },
+  { name: 'Подписки', icon: 'tv' },
 ];
 
 const MONTHS_PREP = ['январе','феврале','марте','апреле','мае','июне','июле','августе','сентябре','октябре','ноябре','декабре'];
@@ -997,7 +1018,7 @@ function renderBudget() {
   }
   // сколько всего накоплено — видно сразу, тап открывает «Отложить»
   const piggy = piggyTotal();
-  meta.push(`<button class="piggy" data-add="saving">🐷 В копилке <b>${money(piggy, c0)}</b>${m.saved > 0 ? ` <span class="piggy__d">+${money(m.saved, c0)} за месяц</span>` : ''}</button>`);
+  meta.push(`<button class="piggy" data-add="saving">${icon('piggy-bank', 17)} В копилке <b>${money(piggy, c0)}</b>${m.saved > 0 ? ` <span class="piggy__d">+${money(m.saved, c0)} за месяц</span>` : ''}</button>`);
   $('#bMeta').innerHTML = meta.join('');
 
   // полоса: куда ушёл доход
@@ -1030,7 +1051,7 @@ function renderBudget() {
     <div class="flow__row"><span>${m.saved >= 0 ? 'Отложено' : 'Взято из копилки'}</span><b>${signed(Math.abs(m.saved), m.saved >= 0 ? '−' : '+')}</b></div>
     <div class="flow__row"><span>Повседневные траты</span><b>${signed(m.spent, '−')}</b></div>
     <div class="flow__row flow__row--total"><span>Свободно</span><b class="${m.free < 0 ? 'neg' : ''}">${money(m.free, c0)}</b></div>
-    <div class="flow__row"><span>🐷 Всего в копилке</span><b class="pos">${money(piggy, c0)}</b></div>
+    <div class="flow__row"><span>Всего в копилке</span><b class="pos">${money(piggy, c0)}</b></div>
   </div>`;
 
   // Доход
@@ -1049,9 +1070,9 @@ function renderBudget() {
       const paid = !!billMeta(r.ym, b.id).paid;
       const amt = billAmount(b, r.ym);
       return `<div class="billrow${paid ? ' is-paid' : ''}">
-        <button class="check${paid ? ' is-on' : ''}" data-bill-paid="${b.id}" aria-label="${paid ? 'Отметить неоплаченным' : 'Отметить оплаченным'}">✓</button>
+        <button class="check${paid ? ' is-on' : ''}" data-bill-paid="${b.id}" aria-label="${paid ? 'Отметить неоплаченным' : 'Отметить оплаченным'}">${icon('check', 15)}</button>
         <button class="row" data-bill-edit="${b.id}">
-          <span class="row__ico" style="background:var(--surface-2)">${esc(b.emoji)}</span>
+          <span class="row__ico" style="background:var(--c-orange-b);color:var(--c-orange-f)">${icon(b.icon)}</span>
           <span class="row__main"><span class="row__title">${esc(b.name)}</span>
             <span class="row__sub">${paid ? 'оплачено' : 'не оплачено'}${amt !== b.amount ? ' · обычно ' + money(b.amount, c0) : ''}</span></span>
           <span class="row__amt">${money(amt)}</span>
@@ -1060,7 +1081,7 @@ function renderBudget() {
     <div class="hint">${left > 0 ? `Осталось оплатить ${money(left, c0)}. ` : 'Всё оплачено. '}Платежи повторяются каждый месяц. Если сумма в этом месяце другая (коммуналка) — нажми на платёж и поменяй.</div>`;
   } else {
     html += `<div class="chips chips--quick">${BILL_PRESETS.map((p, i) =>
-      `<button class="chip" data-bill-preset="${i}">${p.emoji} ${p.name}</button>`).join('')}</div>
+      `<button class="chip ic-txt" data-bill-preset="${i}">${icon(p.icon, 15)} ${p.name}</button>`).join('')}</div>
     <div class="hint">Аренда, коммуналка, интернет — то, что платишь каждый месяц. Добавь один раз, дальше повторяется само.</div>`;
   }
 
@@ -1079,7 +1100,7 @@ function entryRow(e, kind) {
   const title = e.note || (isSave ? (e.amount > 0 ? 'Отложено' : 'Снято из копилки') : 'Доход');
   const sign = isSave ? (e.amount > 0 ? '' : '−') : '+';
   return `<button class="row" data-entry="${kind}:${e.id}">
-    <span class="row__ico" style="background:var(--c-${isSave ? 'green' : 'blue'}-b)">${isSave ? (e.amount > 0 ? '🐷' : '↩️') : '💰'}</span>
+    <span class="row__ico" style="background:var(--c-${isSave ? 'green' : 'blue'}-b);color:var(--c-${isSave ? 'green' : 'blue'}-f)">${icon(isSave ? (e.amount > 0 ? 'piggy-bank' : 'undo-2') : 'wallet')}</span>
     <span class="row__main"><span class="row__title">${esc(title)}</span>
       <span class="row__sub">${esc(humanDay(fromIso(e.date)))}</span></span>
     <span class="row__amt${!isSave ? ' pos' : ''}">${sign}${money(Math.abs(e.amount))}</span>
@@ -1091,10 +1112,10 @@ function addChooserSheet() {
   openSheet(`
     <div class="sheet__title"><span>Добавить</span><button type="button" data-close>Закрыть</button></div>
     <div class="sheet-actions" style="padding-top:4px">
-      <button class="btn btn--ghost" data-pick="income">💰 Доход (зарплата и т.п.)</button>
-      <button class="btn btn--ghost" data-pick="bill">🏠 Обязательный платёж</button>
-      <button class="btn btn--ghost" data-pick="saving">🐷 Отложить в копилку</button>
-      <button class="btn btn--ghost" data-pick="expense">🧾 Обычную трату</button>
+      <button class="btn btn--ghost ic-txt" data-pick="income">${icon('wallet')} Доход (зарплата и т.п.)</button>
+      <button class="btn btn--ghost ic-txt" data-pick="bill">${icon('house')} Обязательный платёж</button>
+      <button class="btn btn--ghost ic-txt" data-pick="saving">${icon('piggy-bank')} Отложить в копилку</button>
+      <button class="btn btn--ghost ic-txt" data-pick="expense">${icon('receipt')} Обычную трату</button>
     </div>`, (root) => {
     root.addEventListener('click', (e) => {
       const b = e.target.closest('[data-pick]'); if (!b) return;
@@ -1233,7 +1254,7 @@ function billSheet(existing, preset) {
   const meta = isEdit ? billMeta(r.ym, existing.id) : {};
   const draft = {
     name: isEdit ? existing.name : (preset ? preset.name : ''),
-    emoji: isEdit ? existing.emoji : (preset ? preset.emoji : '🧾'),
+    icon: isEdit ? existing.icon : (preset ? preset.icon : 'receipt'),
     paid: !!meta.paid,
   };
   const toStr = (v) => (v ? String(v / 100).replace('.', ',') : '');
@@ -1255,11 +1276,11 @@ function billSheet(existing, preset) {
     </div>` : ''}
     <div class="switchrow" style="border:0">
       <div><div class="switchrow__k">Оплачено в ${monthWord}</div></div>
-      <button class="check${draft.paid ? ' is-on' : ''}" id="billPaid" aria-label="Оплачено">✓</button>
+      <button class="check${draft.paid ? ' is-on' : ''}" id="billPaid" aria-label="Оплачено">${icon('check', 15)}</button>
     </div>
     <div class="field">
       <div class="field__lbl">Иконка</div>
-      <div class="grid-emoji" id="billEmoji">${BILL_EMOJI.map((e) => `<button type="button" data-e="${e}">${e}</button>`).join('')}</div>
+      <div class="grid-emoji" id="billEmoji">${BILL_ICONS.map((e) => `<button type="button" data-e="${e}" aria-label="${e}">${icon(e, 20)}</button>`).join('')}</div>
     </div>
     ${isEdit ? '<div class="sheet-actions"><button class="btn btn--danger" id="billDel">Больше не платить</button></div><div class="hint">Платёж исчезнет с этого месяца и дальше. Прошлые месяцы не изменятся.</div>' : ''}`;
   const footer = `<button class="btn" id="billSave">${isEdit ? 'Сохранить' : 'Добавить платёж'}</button>`;
@@ -1270,13 +1291,13 @@ function billSheet(existing, preset) {
     amtIn.value = isEdit ? toStr(existing.amount) : '';
     if (monthIn && Number.isFinite(meta.amount)) monthIn.value = toStr(meta.amount);
     const paint = () => {
-      $$('#billEmoji button', root).forEach((b) => b.classList.toggle('is-on', b.dataset.e === draft.emoji));
+      $$('#billEmoji button', root).forEach((b) => b.classList.toggle('is-on', b.dataset.e === draft.icon));
       $('#billPaid', root).classList.toggle('is-on', draft.paid);
     };
     paint();
     setTimeout(() => (draft.name ? amtIn : nameIn).focus(), 260);
     $('#billEmoji', root).addEventListener('click', (e) => {
-      const b = e.target.closest('[data-e]'); if (!b) return; draft.emoji = b.dataset.e; buzz(6); paint();
+      const b = e.target.closest('[data-e]'); if (!b) return; draft.icon = b.dataset.e; buzz(6); paint();
     });
     $('#billPaid', root).addEventListener('click', () => { draft.paid = !draft.paid; buzz(6); paint(); });
 
@@ -1286,8 +1307,8 @@ function billSheet(existing, preset) {
       if (!name) { nameIn.focus(); return; }
       if (!amount) { amtIn.focus(); amtIn.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 200 }); return; }
       let bill = existing;
-      if (isEdit) Object.assign(existing, { name, amount, emoji: draft.emoji });
-      else { bill = { id: uid(), name, emoji: draft.emoji, amount, from: r.ym, to: null }; state.bills.push(bill); }
+      if (isEdit) Object.assign(existing, { name, amount, icon: draft.icon });
+      else { bill = { id: uid(), name, icon: draft.icon, amount, from: r.ym, to: null }; state.bills.push(bill); }
       const monthAmt = monthIn && monthIn.value.trim() ? Math.max(0, parseAmount(monthIn.value)) : undefined;
       setBillMeta(r.ym, bill.id, { amount: monthAmt !== undefined && monthAmt !== amount ? monthAmt : undefined, paid: draft.paid || undefined });
       save(); buzz(14); closeSheet(); render(); toast(isEdit ? 'Сохранено' : 'Платёж добавлен');

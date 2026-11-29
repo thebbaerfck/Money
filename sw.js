@@ -1,10 +1,11 @@
 /* Сервис-воркер: приложение работает без интернета. */
-const CACHE = 'money-v6';
+const CACHE = 'money-v7';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './icons.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

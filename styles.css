@@ -366,3 +366,17 @@ select.input{background-image:linear-gradient(45deg,transparent 50%,var(--text-3
 .piggy{flex-basis:100%;text-align:left;margin-top:6px;padding:8px 12px;border-radius:10px;background:var(--c-green-b);color:var(--c-green-f);font-size:14px;font-weight:500}
 .piggy b{font-weight:700;color:inherit}
 .piggy__d{opacity:.75;font-weight:500}
+
+/* ============ Иконки ============ */
+.ic{display:block;flex:0 0 auto}
+.ic-txt{display:inline-flex;align-items:center;gap:6px}
+.seg2 button.ic-txt{display:flex;justify-content:center}
+.btn.ic-txt{justify-content:flex-start;gap:12px}
+.btn .ic{color:var(--text-2)}
+.grid-emoji button{color:var(--text-2)}
+.grid-emoji button.is-on{color:var(--text)}
+.empty__ico{display:flex;justify-content:center;color:var(--text-2)}
+.piggy{display:flex;align-items:center;gap:7px}
+.piggy b{margin-left:-2px}
+.check .ic{stroke-width:3}
+.sheet__title .ic-txt{gap:10px}
