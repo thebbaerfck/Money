@@ -44,6 +44,13 @@ const DEFAULT_CATEGORIES = [
   { name: 'Прочее',       emoji: '📦', color: 'gray'   },
 ];
 
+/* ---------------------------------------------------- способ оплаты */
+const PAY = {
+  card: { label: 'Карта',    ico: '💳' },
+  cash: { label: 'Наличные', ico: '💵' },
+};
+const payOf = (e) => (e.method && PAY[e.method]) || null;
+
 /* --------------------------------------------------------- хранилище */
 const LS_KEY = 'money.v1';
 
@@ -101,6 +108,7 @@ function load() {
         note: e.note ? String(e.note).slice(0, 200) : '',
         date: e.date,
         createdAt: e.createdAt || Date.now(),
+        method: PAY[e.method] ? e.method : null,   // старые траты — без способа оплаты
       }));
     return st;
   } catch (err) {
@@ -287,6 +295,10 @@ function renderHero(range, list, total) {
       }
     }
   }
+  const bm = byMethod(list);
+  if (bm.card && bm.cash) {
+    parts.push(`<span>💳 <b>${money(bm.card, { cents: false })}</b> · 💵 <b>${money(bm.cash, { cents: false })}</b></span>`);
+  }
   const metaHtml = parts.join('');
   $('#heroMeta').innerHTML = metaHtml;
   $('#heroMeta2').innerHTML = metaHtml;
@@ -355,7 +367,7 @@ function renderList(range, list) {
         <span class="row__ico" style="background:var(--c-${color}-b)">${esc(c ? c.emoji : '📦')}</span>
         <span class="row__main">
           <span class="row__title">${esc(e.note || (c ? c.name : 'Без категории'))}</span>
-          ${e.note && c ? `<span class="row__sub">${esc(c.name)}</span>` : ''}
+          ${rowSub(e, c)}
         </span>
         <span class="row__amt">${money(e.amount)}</span>
       </button>`;
@@ -363,6 +375,21 @@ function renderList(range, list) {
     html += '</section>';
   }
   body.innerHTML = html;
+}
+
+function rowSub(e, c) {
+  const pm = payOf(e);
+  const parts = [];
+  if (e.note && c) parts.push(esc(c.name));
+  if (pm) parts.push(`${pm.ico} ${pm.label}`);
+  return parts.length ? `<span class="row__sub">${parts.join(' · ')}</span>` : '';
+}
+
+/** суммы по способу оплаты */
+function byMethod(list) {
+  const t = { card: 0, cash: 0, none: 0 };
+  list.forEach((e) => { t[PAY[e.method] ? e.method : 'none'] += e.amount; });
+  return t;
 }
 
 const emptyBlock = (ico, title, text) =>
@@ -422,6 +449,28 @@ function renderReport(range, list, total) {
     </button>`;
   });
   html += '</div>';
+
+  // Нал / карта
+  const bmr = byMethod(list);
+  if (bmr.card || bmr.cash) {
+    html += '<div class="section"><div class="section__title">Способ оплаты</div></div><div class="card">';
+    [['card', bmr.card], ['cash', bmr.cash], ['none', bmr.none]].filter(([, v]) => v > 0).forEach(([k, v]) => {
+      const pm = PAY[k];
+      const pct = Math.round((v / total) * 100);
+      const cnt = list.filter((e) => (PAY[e.method] ? e.method : 'none') === k).length;
+      const color = k === 'cash' ? 'green' : k === 'card' ? 'blue' : 'gray';
+      html += `<div class="bar">
+        <span class="bar__top">
+          <span class="bar__dot" style="background:var(--surface-2)">${pm ? pm.ico : '❔'}</span>
+          <span class="bar__name">${pm ? pm.label : 'Не указано'}</span>
+          <span class="bar__val">${money(v, { cents: false })}</span>
+        </span>
+        <span class="bar__track"><span class="bar__fill" style="width:${Math.max(2, pct)}%;background:var(--c-${color}-f)"></span></span>
+        <span class="bar__sub"><span>${pct}%</span><span>${cnt} ${plural(cnt, 'трата', 'траты', 'трат')}</span></span>
+      </div>`;
+    });
+    html += '</div>';
+  }
 
   // Топ трат
   const top = list.slice().sort((a, b) => b.amount - a.amount).slice(0, 5);
@@ -554,6 +603,7 @@ function expenseSheet(existing) {
   const draft = {
     amountStr: isEdit ? (existing.amount / 100).toFixed(2).replace(/\.?0+$/, '') || '0' : '',
     categoryId: isEdit ? existing.categoryId : (lastUsedCategory() || (state.categories[0] && state.categories[0].id)),
+    method: isEdit ? (existing.method || null) : lastUsedMethod(),
     note: isEdit ? existing.note : '',
     date: isEdit ? existing.date : iso(new Date()),
   };
@@ -573,6 +623,11 @@ function expenseSheet(existing) {
     <div class="field">
       <div class="field__lbl">Категория</div>
       <div class="chips chips--scroll" id="catChips"></div>
+    </div>
+    <div class="field">
+      <div class="field__lbl">Оплата</div>
+      <div class="seg2" id="paySeg">${Object.entries(PAY).map(([k, v]) =>
+        `<button type="button" data-pay="${k}">${v.ico} ${v.label}</button>`).join('')}</div>
     </div>
     <div class="field">
       <div class="field__lbl">Когда</div>
@@ -608,6 +663,9 @@ function expenseSheet(existing) {
           style="background:var(--c-${c.color}-b);color:var(--c-${c.color}-f)">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')
         + '<button class="chip" data-new-cat>＋ Категория</button>';
     }
+    function paintPay() {
+      $$('#paySeg [data-pay]', body).forEach((b) => b.classList.toggle('is-on', b.dataset.pay === draft.method));
+    }
     function paintDate() {
       const today = startOfDay(new Date());
       $$('#dateChips .chip', body).forEach((ch) => {
@@ -617,7 +675,11 @@ function expenseSheet(existing) {
       dateInput.value = draft.date;
     }
 
-    paintAmount(); paintCats(); paintDate();
+    paintAmount(); paintCats(); paintDate(); paintPay();
+    $('#paySeg', body).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pay]'); if (!b) return;
+      draft.method = b.dataset.pay; buzz(6); paintPay();
+    });
     noteInput.value = draft.note || '';
 
     $('#keypad', body).addEventListener('click', (e) => {
@@ -665,9 +727,9 @@ function expenseSheet(existing) {
         { duration: 220 }); buzz(30); return; }
       const note = noteInput.value.trim();
       if (isEdit) {
-        Object.assign(existing, { amount, categoryId: draft.categoryId, note, date: draft.date });
+        Object.assign(existing, { amount, categoryId: draft.categoryId, note, date: draft.date, method: draft.method });
       } else {
-        state.expenses.push({ id: uid(), amount, categoryId: draft.categoryId, note, date: draft.date, createdAt: Date.now() });
+        state.expenses.push({ id: uid(), amount, categoryId: draft.categoryId, note, date: draft.date, createdAt: Date.now(), method: draft.method });
         jumpToDate(draft.date);
       }
       save(); buzz(14); closeSheet(); render();
@@ -695,6 +757,8 @@ function expenseSheetWith(existing, keep) {
   setTimeout(() => {
     const cat = $(`[data-cat="${keep.categoryId}"]`, body);
     if (cat) cat.click();
+    const pay = $(`[data-pay="${keep.method}"]`, body);
+    if (pay) pay.click();
     noteInput.value = keep.note || '';
     const di = $('#dateInput', body);
     di.value = keep.date; di.dispatchEvent(new Event('change'));
@@ -704,6 +768,11 @@ function expenseSheetWith(existing, keep) {
       if (btn) btn.click();
     });
   }, 0);
+}
+
+function lastUsedMethod() {
+  const last = state.expenses.filter((e) => PAY[e.method]).sort((a, b) => b.createdAt - a.createdAt)[0];
+  return last ? last.method : 'card';
 }
 
 function lastUsedCategory() {
@@ -1300,13 +1369,13 @@ function settingsSheet() {
       downloadFile(`money-backup-${iso(new Date())}.json`, JSON.stringify(state, null, 2), 'application/json');
     });
     $('#expCsv', body).addEventListener('click', () => {
-      const rows = [['Дата', 'Тип', 'Категория', 'Сумма', 'Валюта', 'Заметка']];
+      const rows = [['Дата', 'Тип', 'Категория', 'Сумма', 'Валюта', 'Оплата', 'Заметка']];
       const all = [
-        ...state.expenses.map((e) => { const c = catById(e.categoryId); return [e.date, 'Трата', c ? c.name : 'Без категории', e.amount, e.note]; }),
+        ...state.expenses.map((e) => { const c = catById(e.categoryId); return [e.date, 'Трата', c ? c.name : 'Без категории', e.amount, e.note, payOf(e) ? payOf(e).label : '']; }),
         ...state.incomes.map((e) => [e.date, 'Доход', '', e.amount, e.note]),
         ...state.savings.map((e) => [e.date, e.amount > 0 ? 'Отложено' : 'Снято из копилки', '', Math.abs(e.amount), e.note]),
       ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-      all.forEach(([d, t, c, a, n]) => rows.push([d, t, c, (a / 100).toFixed(2), state.settings.currency, n || '']));
+      all.forEach(([d, t, c, a, n, m]) => rows.push([d, t, c, (a / 100).toFixed(2), state.settings.currency, m || '', n || '']));
       const csv = '﻿' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n');
       downloadFile(`money-${iso(new Date())}.csv`, csv, 'text/csv');
     });
