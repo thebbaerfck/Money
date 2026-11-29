@@ -92,11 +92,15 @@ const defaultState = () => ({
   },
 });
 
+/* Что лежит в хранилище, по нашим сведениям. Если там окажется другое — значит, данные поменяла
+   другая открытая копия приложения (вкладка Safari, иконка на экране), и наша копия в памяти устарела. */
+let lastRaw = null;
 let state = load();
 
 function load() {
   try {
     const raw = localStorage.getItem(LS_KEY);
+    lastRaw = raw;
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw);
     const base = defaultState();
@@ -139,13 +143,25 @@ function load() {
   }
 }
 
-let saveTimer = null;
+/** пишем сразу, без задержки: телефон может усыпить приложение в любой момент */
 function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
-    catch (err) { toast('Не удалось сохранить: закончилось место'); }
-  }, 60);
+  try {
+    const raw = JSON.stringify(state);
+    localStorage.setItem(LS_KEY, raw);
+    lastRaw = raw;
+  } catch (err) { toast('Не удалось сохранить: закончилось место'); }
+}
+
+/** Подхватить данные, если их поменяла другая копия приложения. Без этого устаревшая копия
+    при следующем сохранении затирала чужие изменения своими старыми данными. */
+function syncFromStorage() {
+  let raw;
+  try { raw = localStorage.getItem(LS_KEY); } catch (_) { return false; }
+  if (raw === null || raw === lastRaw) return false;
+  state = load();
+  if (!$('#sheetRoot').hidden) closeSheet();   // открытая форма ссылается на старые данные
+  render();
+  return true;
 }
 
 /* --------------------------------------------------------- формат сумм */
@@ -1500,7 +1516,7 @@ $('#tabbar').addEventListener('click', (e) => {
 });
 ['#prevPeriod', '#prevPeriod2'].forEach((s) => $(s).addEventListener('click', () => { ui.offset -= 1; buzz(6); render(); }));
 ['#nextPeriod', '#nextPeriod2'].forEach((s) => $(s).addEventListener('click', () => { ui.offset = Math.min(0, ui.offset + 1); buzz(6); render(); }));
-$('#fab').addEventListener('click', () => { buzz(10); if (ui.view === 'budget') addChooserSheet(); else expenseSheet(null); });
+$('#fab').addEventListener('click', () => { syncFromStorage(); buzz(10); if (ui.view === 'budget') addChooserSheet(); else expenseSheet(null); });
 $('#bPrev').addEventListener('click', () => { ui.bOffset -= 1; buzz(6); render(); });
 $('#bNext').addEventListener('click', () => { ui.bOffset += 1; buzz(6); render(); });
 $('#btnSettings').addEventListener('click', () => settingsSheet());
@@ -1508,6 +1524,8 @@ $('#sheetBackdrop').addEventListener('click', closeSheet);
 
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-close]')) return closeSheet();
+  // тап по строке/кнопке на экране (не внутри формы) — сначала свежие данные
+  if ($('#sheetRoot').hidden && syncFromStorage()) return;
 
   const edit = e.target.closest('[data-edit]');
   if (edit) {
@@ -1568,7 +1586,14 @@ document.addEventListener('keydown', (e) => {
 })();
 
 // вернулись в приложение — вдруг наступил новый день/месяц
-document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+// и заодно — вдруг пока нас не было, данные поменяли в другой вкладке или окне
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !syncFromStorage()) render(); });
+window.addEventListener('pageshow', () => syncFromStorage());
+window.addEventListener('focus', () => syncFromStorage());
+window.addEventListener('storage', (e) => {
+  if (e.key !== LS_KEY && e.key !== null) return;
+  if (syncFromStorage()) toast('Данные обновились из другого окна');
+});
 
 /* ==================================================================== */
 /*                              СТАРТ                                   */
