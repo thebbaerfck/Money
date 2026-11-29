@@ -1,5 +1,5 @@
 /* Сервис-воркер: приложение работает без интернета. */
-const CACHE = 'money-v7';
+const CACHE = 'money-v8';
 const ASSETS = [
   './',
   './index.html',

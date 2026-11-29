@@ -108,7 +108,8 @@ function load() {
     };
     const cleanEntries = (arr, allowNeg) => (Array.isArray(arr) ? arr : [])
       .filter((e) => e && e.id && Number.isFinite(e.amount) && (allowNeg ? e.amount !== 0 : e.amount > 0) && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
-      .map((e) => ({ id: e.id, amount: Math.round(e.amount), note: e.note ? String(e.note).slice(0, 200) : '', date: e.date, createdAt: e.createdAt || Date.now() }));
+      .map((e) => ({ id: e.id, amount: Math.round(e.amount), note: e.note ? String(e.note).slice(0, 200) : '', date: e.date, createdAt: e.createdAt || Date.now(),
+        ...(e.initial && e.amount > 0 ? { initial: true } : {}) }));
     st.incomes = cleanEntries(parsed.incomes, false);
     st.savings = cleanEntries(parsed.savings, true);
     st.bills = (Array.isArray(parsed.bills) ? parsed.bills : [])
@@ -987,7 +988,8 @@ function monthSummary(r) {
   const income = sum(incomes);
   const billsTotal = bills.reduce((a, b) => a + billAmount(b, r.ym), 0);
   const billsPaid = bills.filter((b) => billMeta(r.ym, b.id).paid).reduce((a, b) => a + billAmount(b, r.ym), 0);
-  const saved = sum(savings);                    // чистыми: отложил минус снял
+  // чистыми: отложил минус снял; «уже было накоплено» на бюджет месяца не влияет
+  const saved = sum(savings.filter((e) => !e.initial));
   const spent = sum(expensesIn(r));
   const free = income - billsTotal - saved - spent;
   return { incomes, savings, bills, income, billsTotal, billsPaid, saved, spent, free };
@@ -1090,19 +1092,20 @@ function renderBudget() {
     <button class="section__act" data-add="saving">＋ Отложить</button></div>`;
   html += m.savings.length
     ? `<div class="card">${m.savings.map((e) => entryRow(e, 'saving')).join('')}</div>`
-    : `<div class="hint">Отложенные деньги вычитаются из свободных в этом месяце и копятся в общую сумму. Если взял из копилки — запиши как «Снять».</div>`;
+    : `<div class="hint">«Отложить» — откладываешь из денег этого месяца, они вычитаются из свободных. «Уже было» — накопления, которые у тебя уже есть: попадут в копилку, но бюджет месяца не тронут. Взял из копилки — «Снять».</div>`;
 
   $('#budgetBody').innerHTML = html;
 }
 
 function entryRow(e, kind) {
   const isSave = kind === 'saving';
-  const title = e.note || (isSave ? (e.amount > 0 ? 'Отложено' : 'Снято из копилки') : 'Доход');
+  const title = e.note || (isSave ? (e.initial ? 'Уже было накоплено' : e.amount > 0 ? 'Отложено' : 'Снято из копилки') : 'Доход');
   const sign = isSave ? (e.amount > 0 ? '' : '−') : '+';
+  const ico = isSave ? (e.initial ? 'coins' : e.amount > 0 ? 'piggy-bank' : 'undo-2') : 'wallet';
   return `<button class="row" data-entry="${kind}:${e.id}">
-    <span class="row__ico" style="background:var(--c-${isSave ? 'green' : 'blue'}-b);color:var(--c-${isSave ? 'green' : 'blue'}-f)">${icon(isSave ? (e.amount > 0 ? 'piggy-bank' : 'undo-2') : 'wallet')}</span>
+    <span class="row__ico" style="background:var(--c-${isSave ? 'green' : 'blue'}-b);color:var(--c-${isSave ? 'green' : 'blue'}-f)">${icon(ico)}</span>
     <span class="row__main"><span class="row__title">${esc(title)}</span>
-      <span class="row__sub">${esc(humanDay(fromIso(e.date)))}</span></span>
+      <span class="row__sub">${esc(humanDay(fromIso(e.date)))}${e.initial ? ' · было раньше' : ''}</span></span>
     <span class="row__amt${!isSave ? ' pos' : ''}">${sign}${money(Math.abs(e.amount))}</span>
   </button>`;
 }
@@ -1141,7 +1144,7 @@ function entrySheet(kind, existing, preset) {
   const defDate = today >= r.from && today < r.to ? iso(today) : iso(r.from);
   const draft = {
     amountStr: isEdit ? (Math.abs(existing.amount) / 100).toFixed(2).replace(/\.?0+$/, '') : '',
-    dir: isEdit ? (existing.amount < 0 ? -1 : 1) : (preset && preset.dir) || 1,
+    dir: isEdit ? (existing.initial ? 0 : existing.amount < 0 ? -1 : 1) : (preset && preset.dir) || 1,   // 1 отложить, -1 снять, 0 уже было
     date: isEdit ? existing.date : defDate,
     note: isEdit ? existing.note : '',
   };
@@ -1149,7 +1152,8 @@ function entrySheet(kind, existing, preset) {
   const html = `
     <div class="sheet__title"><span>${title}</span><button type="button" data-close>Закрыть</button></div>
     ${isSave ? `<div class="field"><div class="seg2" id="dirSeg">
-      <button data-dir="1">Отложить</button><button data-dir="-1">Снять</button></div></div>` : ''}
+      <button data-dir="1">Отложить</button><button data-dir="0">Уже было</button><button data-dir="-1">Снять</button></div>
+      <div class="hint" id="dirHint" style="padding:8px 2px 0"></div></div>` : ''}
     <div class="amount is-zero" id="amtView">0</div>
     <div class="keypad" id="keypad">
       ${[1,2,3,4,5,6,7,8,9].map((n) => `<button class="key" data-k="${n}">${n}</button>`).join('')}
@@ -1189,7 +1193,15 @@ function entrySheet(kind, existing, preset) {
       $$('#dateChips .chip', root).forEach((ch) => ch.classList.toggle('is-on', iso(addDays(today, Number(ch.dataset.d))) === draft.date));
       dateInput.value = draft.date;
     };
-    const paintDir = () => $$('#dirSeg button', root).forEach((b) => b.classList.toggle('is-on', Number(b.dataset.dir) === draft.dir));
+    const DIR_HINT = {
+      '1': 'Из денег этого месяца — вычтется из свободных.',
+      '0': 'Накопления, которые у тебя уже есть. Добавятся в копилку, бюджет месяца не изменится.',
+      '-1': 'Взял из копилки — вернётся в свободные деньги месяца.',
+    };
+    const paintDir = () => {
+      $$('#dirSeg button', root).forEach((b) => b.classList.toggle('is-on', Number(b.dataset.dir) === draft.dir));
+      const h = $('#dirHint', root); if (h) h.textContent = DIR_HINT[String(draft.dir)];
+    };
     paintAmount(); paintDate(); paintDir();
 
     $('#keypad', root).addEventListener('click', (e) => {
@@ -1226,10 +1238,13 @@ function entrySheet(kind, existing, preset) {
     $('#saveBtn', root).addEventListener('click', () => {
       const abs = parseAmount(draft.amountStr);
       if (abs <= 0) { amtView.animate([{ transform: 'translateX(-7px)' }, { transform: 'translateX(7px)' }, { transform: 'none' }], { duration: 200 }); buzz(30); return; }
-      const amount = isSave ? abs * draft.dir : abs;
+      const initial = isSave && draft.dir === 0;
+      const amount = isSave ? abs * (draft.dir === -1 ? -1 : 1) : abs;
       const note = noteInput.value.trim();
-      if (isEdit) Object.assign(existing, { amount, date: draft.date, note });
-      else list.push({ id: uid(), amount, date: draft.date, note, createdAt: Date.now() });
+      if (isEdit) {
+        Object.assign(existing, { amount, date: draft.date, note });
+        if (initial) existing.initial = true; else delete existing.initial;
+      } else list.push({ id: uid(), amount, date: draft.date, note, createdAt: Date.now(), ...(initial ? { initial: true } : {}) });
       // показать месяц, в который записали
       const d = fromIso(draft.date), now = new Date();
       ui.bOffset = (d.getFullYear() - now.getFullYear()) * 12 + (d.getMonth() - now.getMonth());
