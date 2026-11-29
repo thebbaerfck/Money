@@ -7,7 +7,11 @@
 /* ---------------------------------------------------------------- утиль */
 const $  = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const APP_VERSION = 10;   // меняется вместе с кэшем в sw.js — видно в настройках
+const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+  : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+/** убрать записи-двойники с одинаковым id (оставляем первую) */
+const uniqById = (arr) => { const seen = new Set(); return arr.filter((x) => (seen.has(x.id) ? false : seen.add(x.id))); };
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -114,19 +118,19 @@ function load() {
       .filter((e) => e && e.id && Number.isFinite(e.amount) && (allowNeg ? e.amount !== 0 : e.amount > 0) && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
       .map((e) => ({ id: e.id, amount: Math.round(e.amount), note: e.note ? String(e.note).slice(0, 200) : '', date: e.date, createdAt: e.createdAt || Date.now(),
         ...(e.initial && e.amount > 0 ? { initial: true } : {}) }));
-    st.incomes = cleanEntries(parsed.incomes, false);
-    st.savings = cleanEntries(parsed.savings, true);
-    st.bills = (Array.isArray(parsed.bills) ? parsed.bills : [])
-      .filter((b) => b && b.id && b.name && Number.isFinite(b.amount))
+    st.incomes = uniqById(cleanEntries(parsed.incomes, false));
+    st.savings = uniqById(cleanEntries(parsed.savings, true));
+    st.bills = uniqById((Array.isArray(parsed.bills) ? parsed.bills : [])
+      .filter((b) => b && b.id && b.name && Number.isFinite(b.amount)))
       .map((b) => ({ id: b.id, name: String(b.name).slice(0, 40), icon: toIcon(b, 'receipt'), amount: Math.max(0, Math.round(b.amount)),
         from: /^\d{4}-\d{2}$/.test(b.from || '') ? b.from : '2000-01', to: /^\d{4}-\d{2}$/.test(b.to || '') ? b.to : null }));
     st.billMonths = parsed.billMonths && typeof parsed.billMonths === 'object' ? parsed.billMonths : {};
     // подчистка мусора
-    st.categories = st.categories
-      .filter((c) => c && c.id && c.name)
+    st.categories = uniqById(st.categories
+      .filter((c) => c && c.id && c.name))
       .map((c) => ({ id: c.id, name: String(c.name), icon: toIcon(c, 'package'), color: COLORS.includes(c.color) ? c.color : 'gray' }));
-    st.expenses = st.expenses
-      .filter((e) => e && e.id && Number.isFinite(e.amount) && /^\d{4}-\d{2}-\d{2}$/.test(e.date || ''))
+    st.expenses = uniqById(st.expenses
+      .filter((e) => e && e.id && Number.isFinite(e.amount) && /^\d{4}-\d{2}-\d{2}$/.test(e.date || '')))
       .map((e) => ({
         id: e.id,
         amount: Math.round(e.amount),
@@ -154,14 +158,27 @@ function save() {
 
 /** Подхватить данные, если их поменяла другая копия приложения. Без этого устаревшая копия
     при следующем сохранении затирала чужие изменения своими старыми данными. */
-function syncFromStorage() {
+function refreshState() {
   let raw;
   try { raw = localStorage.getItem(LS_KEY); } catch (_) { return false; }
   if (raw === null || raw === lastRaw) return false;
   state = load();
-  if (!$('#sheetRoot').hidden) closeSheet();   // открытая форма ссылается на старые данные
+  return true;
+}
+function syncFromStorage() {
+  if (!refreshState()) return false;
+  if (!$('#sheetRoot').hidden) closeSheet();   // открытая форма показывала старые данные
   render();
   return true;
+}
+/** Изменить данные надёжно: взять самую свежую версию из хранилища, применить правку, сразу записать.
+    Правки ищут запись по id в свежих данных, а не держат ссылку на объект, — так устаревшая копия
+    в памяти не может ни затереть чужое, ни задвоить запись. */
+function commit(mutate) {
+  refreshState();
+  const res = mutate(state);
+  save();
+  return res;
 }
 
 /* --------------------------------------------------------- формат сумм */
@@ -586,6 +603,8 @@ function openSheet(html, onMount, footerHtml) {
   const root = $('#sheetRoot');
   const sheet = $('#sheet');
   const foot = $('#sheetFoot');
+  clearTimeout(closeTimer);              // не дать прошлому закрытию стереть новую шторку
+  root.classList.remove('is-closing');
   sheet.classList.remove('is-closing');
   sheet.style.transform = '';
   $('#sheetBody').innerHTML = html;
@@ -597,12 +616,16 @@ function openSheet(html, onMount, footerHtml) {
   if (onMount) onMount($('#sheet'));   // корень = вся шторка, вместе с подвалом
 }
 
+let closeTimer = null;
 function closeSheet() {
   const root = $('#sheetRoot');
-  if (root.hidden) return;
+  if (root.hidden || root.classList.contains('is-closing')) return;
   const sheet = $('#sheet');
+  root.classList.add('is-closing');      // шторка ещё ловит тапы, пока уезжает, но кнопки в ней уже выключены
+  $$('#sheetFoot button, #sheetBody button').forEach((b) => { b.disabled = true; });
   sheet.classList.add('is-closing');
-  setTimeout(() => {
+  closeTimer = setTimeout(() => {
+    root.classList.remove('is-closing');
     root.hidden = true;
     $('#sheetBody').innerHTML = '';
     $('#sheetFoot').innerHTML = '';
@@ -764,13 +787,14 @@ function expenseSheet(existing) {
         [{ transform: 'translateX(0)' }, { transform: 'translateX(-7px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(0)' }],
         { duration: 220 }); buzz(30); return; }
       const note = noteInput.value.trim();
-      if (isEdit) {
-        Object.assign(existing, { amount, categoryId: draft.categoryId, note, date: draft.date, method: draft.method });
-      } else {
-        state.expenses.push({ id: uid(), amount, categoryId: draft.categoryId, note, date: draft.date, createdAt: Date.now(), method: draft.method });
-        jumpToDate(draft.date);
-      }
-      save(); buzz(14); closeSheet(); render();
+      const fields = { amount, categoryId: draft.categoryId, note, date: draft.date, method: draft.method };
+      commit((st) => {
+        const target = isEdit && st.expenses.find((x) => x.id === existing.id);
+        if (target) Object.assign(target, fields);
+        else st.expenses.push({ id: isEdit ? existing.id : uid(), ...fields, createdAt: isEdit ? existing.createdAt : Date.now() });
+      });
+      if (!isEdit) jumpToDate(draft.date);
+      buzz(14); closeSheet(); render();
       toast(isEdit ? 'Сохранено' : `Записано ${money(amount)}`);
     });
 
@@ -835,12 +859,15 @@ function jumpToDate(dateStr) {
 }
 
 function deleteExpense(id) {
-  const i = state.expenses.findIndex((e) => e.id === id);
-  if (i === -1) return;
-  const [removed] = state.expenses.splice(i, 1);
-  save(); render(); buzz(14);
+  const removed = commit((st) => {
+    const i = st.expenses.findIndex((e) => e.id === id);
+    return i === -1 ? null : st.expenses.splice(i, 1)[0];
+  });
+  if (!removed) return;
+  render(); buzz(14);
   toast(`Удалено ${money(removed.amount)}`, 'Отменить', () => {
-    state.expenses.push(removed); save(); render();
+    commit((st) => { if (!st.expenses.some((e) => e.id === removed.id)) st.expenses.push(removed); });
+    render();
   });
 }
 
@@ -1130,13 +1157,13 @@ function entryRow(e, kind) {
 function addChooserSheet() {
   openSheet(`
     <div class="sheet__title"><span>Добавить</span><button type="button" data-close>Закрыть</button></div>
-    <div class="sheet-actions" style="padding-top:4px">
+    <div class="sheet-actions" style="padding-top:4px" id="pickList">
       <button class="btn btn--ghost ic-txt" data-pick="income">${icon('wallet')} Доход (зарплата и т.п.)</button>
       <button class="btn btn--ghost ic-txt" data-pick="bill">${icon('house')} Обязательный платёж</button>
       <button class="btn btn--ghost ic-txt" data-pick="saving">${icon('piggy-bank')} Отложить в копилку</button>
       <button class="btn btn--ghost ic-txt" data-pick="expense">${icon('receipt')} Обычную трату</button>
     </div>`, (root) => {
-    root.addEventListener('click', (e) => {
+    $('#pickList', root).addEventListener('click', (e) => {
       const b = e.target.closest('[data-pick]'); if (!b) return;
       const k = b.dataset.pick;
       closeSheet();
@@ -1152,7 +1179,6 @@ function addChooserSheet() {
 /** Ввод дохода или суммы в копилку: клавиатура, дата, заметка */
 function entrySheet(kind, existing, preset) {
   const isSave = kind === 'saving';
-  const list = isSave ? state.savings : state.incomes;
   const isEdit = !!existing;
   const r = budgetMonth();
   const today = startOfDay(new Date());
@@ -1257,23 +1283,36 @@ function entrySheet(kind, existing, preset) {
       const initial = isSave && draft.dir === 0;
       const amount = isSave ? abs * (draft.dir === -1 ? -1 : 1) : abs;
       const note = noteInput.value.trim();
-      if (isEdit) {
-        Object.assign(existing, { amount, date: draft.date, note });
-        if (initial) existing.initial = true; else delete existing.initial;
-      } else list.push({ id: uid(), amount, date: draft.date, note, createdAt: Date.now(), ...(initial ? { initial: true } : {}) });
+      const newId = uid();
+      commit((st) => {
+        const arr = isSave ? st.savings : st.incomes;
+        const target = isEdit && arr.find((x) => x.id === existing.id);
+        if (target) {
+          Object.assign(target, { amount, date: draft.date, note });
+          if (initial) target.initial = true; else delete target.initial;
+        } else {
+          arr.push({ id: isEdit ? existing.id : newId, amount, date: draft.date, note,
+            createdAt: isEdit ? existing.createdAt : Date.now(), ...(initial ? { initial: true } : {}) });
+        }
+      });
       // показать месяц, в который записали
       const d = fromIso(draft.date), now = new Date();
       ui.bOffset = (d.getFullYear() - now.getFullYear()) * 12 + (d.getMonth() - now.getMonth());
-      save(); buzz(14); closeSheet(); render();
-      toast(isEdit ? 'Сохранено' : isSave ? (amount > 0 ? `В копилке +${money(abs)}` : `Из копилки −${money(abs)}`) : `Доход +${money(abs)}`);
+      buzz(14); closeSheet(); render();
+      const undoAdd = () => { commit((st) => { const arr = isSave ? st.savings : st.incomes; const i = arr.findIndex((x) => x.id === newId); if (i !== -1) arr.splice(i, 1); }); render(); };
+      if (isEdit) toast('Сохранено');
+      else toast(isSave ? (amount > 0 ? `В копилке +${money(abs)}` : `Из копилки −${money(abs)}`) : `Доход +${money(abs)}`, 'Отменить', undoAdd);
     });
 
     const del = $('#delBtn', root);
     if (del) del.addEventListener('click', () => {
-      const i = list.indexOf(existing); if (i === -1) return;
-      list.splice(i, 1);
-      save(); closeSheet(); render(); buzz(14);
-      toast('Удалено', 'Отменить', () => { list.push(existing); save(); render(); });
+      const pick = (st) => (isSave ? st.savings : st.incomes);
+      const removed = commit((st) => { const arr = pick(st); const i = arr.findIndex((x) => x.id === existing.id); return i === -1 ? null : arr.splice(i, 1)[0]; });
+      closeSheet(); render(); buzz(14);
+      if (removed) toast('Удалено', 'Отменить', () => {
+        commit((st) => { const arr = pick(st); if (!arr.some((x) => x.id === removed.id)) arr.push(removed); });
+        render();
+      });
     });
   }, footer);
 }
@@ -1337,23 +1376,29 @@ function billSheet(existing, preset) {
       const amount = Math.max(0, parseAmount(amtIn.value));
       if (!name) { nameIn.focus(); return; }
       if (!amount) { amtIn.focus(); amtIn.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 200 }); return; }
-      let bill = existing;
-      if (isEdit) Object.assign(existing, { name, amount, icon: draft.icon });
-      else { bill = { id: uid(), name, icon: draft.icon, amount, from: r.ym, to: null }; state.bills.push(bill); }
       const monthAmt = monthIn && monthIn.value.trim() ? Math.max(0, parseAmount(monthIn.value)) : undefined;
-      setBillMeta(r.ym, bill.id, { amount: monthAmt !== undefined && monthAmt !== amount ? monthAmt : undefined, paid: draft.paid || undefined });
-      save(); buzz(14); closeSheet(); render(); toast(isEdit ? 'Сохранено' : 'Платёж добавлен');
+      commit((st) => {
+        let bill = isEdit && st.bills.find((b) => b.id === existing.id);
+        if (bill) Object.assign(bill, { name, amount, icon: draft.icon });
+        else { bill = { id: isEdit ? existing.id : uid(), name, icon: draft.icon, amount, from: isEdit ? existing.from : r.ym, to: null }; st.bills.push(bill); }
+        setBillMeta(r.ym, bill.id, { amount: monthAmt !== undefined && monthAmt !== amount ? monthAmt : undefined, paid: draft.paid || undefined });
+      });
+      buzz(14); closeSheet(); render(); toast(isEdit ? 'Сохранено' : 'Платёж добавлен');
     });
 
     const del = $('#billDel', root);
     if (del) del.addEventListener('click', () => {
       if (!confirm(`Убрать «${existing.name}» начиная с этого месяца? Прошлые месяцы останутся как были.`)) return;
       const prev = ymOf(new Date(r.from.getFullYear(), r.from.getMonth() - 1, 1));
-      if (prev < existing.from) {
-        state.bills = state.bills.filter((b) => b.id !== existing.id);
-        Object.values(state.billMonths).forEach((m) => { delete m[existing.id]; });
-      } else existing.to = prev;
-      save(); closeSheet(); render(); toast('Платёж убран');
+      commit((st) => {
+        const bill = st.bills.find((b) => b.id === existing.id);
+        if (!bill) return;
+        if (prev < bill.from) {
+          st.bills = st.bills.filter((b) => b.id !== bill.id);
+          Object.values(st.billMonths).forEach((m) => { delete m[bill.id]; });
+        } else bill.to = prev;
+      });
+      closeSheet(); render(); toast('Платёж убран');
     });
   }, footer);
 }
@@ -1408,6 +1453,7 @@ function settingsSheet() {
     </div>
     <div class="hint">Всё хранится только на этом устройстве, в памяти браузера — никаких серверов и аккаунтов.
     Меняешь телефон или чистишь браузер — сначала выгрузи копию, потом загрузи её на новом устройстве.
+    Версия приложения: <b>${APP_VERSION}</b>.
     Сейчас: <b>${state.expenses.length}</b> ${plural(state.expenses.length, 'трата', 'траты', 'трат')},
     <b>${state.categories.length}</b> ${plural(state.categories.length, 'категория', 'категории', 'категорий')}.</div>`;
 
@@ -1548,7 +1594,7 @@ document.addEventListener('click', (e) => {
   const paid = e.target.closest('[data-bill-paid]');
   if (paid) {
     const ym = budgetMonth().ym, id = paid.dataset.billPaid;
-    setBillMeta(ym, id, { paid: !billMeta(ym, id).paid || undefined });
+    commit(() => setBillMeta(ym, id, { paid: !billMeta(ym, id).paid || undefined }));
     buzz(12); save(); render(); return;
   }
   const billEdit = e.target.closest('[data-bill-edit]');
@@ -1600,8 +1646,24 @@ window.addEventListener('storage', (e) => {
 /* ==================================================================== */
 render();
 
+/* Новая версия приложения: сервис-воркер скачивает её сам, а мы перезагружаем страницу,
+   как только это безопасно (не открыта форма), — иначе в памяти продолжал бы работать старый код. */
 if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloadPending = false;
+  const reloadIfIdle = () => {
+    if (!reloadPending) return;
+    if (!$('#sheetRoot').hidden) return setTimeout(reloadIfIdle, 1500);
+    reloadPending = false;
+    location.reload();
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;           // первая установка — перезагружать незачем
+    reloadPending = true; reloadIfIdle();
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
   });
 }
