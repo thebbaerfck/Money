@@ -7,7 +7,7 @@
 /* ---------------------------------------------------------------- утиль */
 const $  = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-const APP_VERSION = 11;   // меняется вместе с кэшем в sw.js — видно в настройках
+const APP_VERSION = 12;   // меняется вместе с кэшем в sw.js — видно в настройках
 const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
   : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 /** убрать записи-двойники с одинаковым id (оставляем первую) */
@@ -246,6 +246,26 @@ function periodRange(kind, offset) {
   const to = new Date(from.getFullYear(), from.getMonth() + 1, 1);
   const extra = from.getFullYear() !== now.getFullYear() ? ` ${from.getFullYear()}` : '';
   return { kind, from, to, label: MONTHS_NOM[from.getMonth()] + extra, days: Math.round((to - from) / 86400000) };
+}
+
+/** «Запись создана вчера в 23:14» — когда запись внесли в приложение (это не её дата) */
+function createdLine(ts) {
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `Запись создана ${humanDay(startOfDay(d)).toLowerCase()} в ${hm}.`;
+}
+
+/** Поле-календарь. На iPhone событие change от календаря может прийти уже после нажатия
+    «Добавить» — и запись уходила со старой датой (сегодняшней), а не с выбранной.
+    Поэтому дату ловим по input, change и blur, а перед сохранением читаем поле ещё раз. */
+function bindDateInput(input, draft, repaint) {
+  const read = () => {
+    const v = input.value;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v) && v !== draft.date) { draft.date = v; repaint(); }
+  };
+  ['input', 'change', 'blur'].forEach((ev) => input.addEventListener(ev, read));
+  return read;
 }
 
 function humanDay(d) {
@@ -703,7 +723,8 @@ function expenseSheet(existing) {
       <div class="field__lbl">Заметка <span style="text-transform:none;font-weight:400">— необязательно</span></div>
       <input class="input" id="noteInput" placeholder="Например: такси до аэропорта" maxlength="120" autocomplete="off">
     </div>
-    ${isEdit ? '<div class="sheet-actions"><button class="btn btn--danger" id="delBtn">Удалить трату</button></div>' : ''}`;
+    ${isEdit ? `<div class="sheet-actions"><button class="btn btn--danger" id="delBtn">Удалить трату</button></div>
+      <div class="hint">${createdLine(existing.createdAt)}</div>` : ''}`;
 
   const footer = `<button class="btn" id="saveBtn">${isEdit ? 'Сохранить' : 'Добавить трату'}</button>`;
 
@@ -777,11 +798,10 @@ function expenseSheet(existing) {
       draft.date = iso(addDays(startOfDay(new Date()), Number(b.dataset.d)));
       paintDate();
     });
-    dateInput.addEventListener('change', () => {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(dateInput.value)) { draft.date = dateInput.value; paintDate(); }
-    });
+    const readDate = bindDateInput(dateInput, draft, paintDate);
 
     $('#saveBtn', body).addEventListener('click', () => {
+      readDate();
       const amount = parseAmount(draft.amountStr);
       if (amount <= 0) { amtView.animate(
         [{ transform: 'translateX(0)' }, { transform: 'translateX(-7px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(0)' }],
@@ -927,12 +947,15 @@ function categorySheet(existing, onCreated) {
         [{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }],
         { duration: 200 }); return; }
       if (isEdit) {
-        Object.assign(existing, { name, icon: draft.icon, color: draft.color });
-        save(); closeSheet(); render(); toast('Категория обновлена');
+        commit((st) => {
+          const c = st.categories.find((x) => x.id === existing.id);
+          if (c) Object.assign(c, { name, icon: draft.icon, color: draft.color });
+        });
+        closeSheet(); render(); toast('Категория обновлена');
       } else {
         const cat = { id: uid(), name, icon: draft.icon, color: draft.color };
-        state.categories.push(cat);
-        save(); render();
+        commit((st) => { st.categories.push(cat); });
+        render();
         // если категорию создавали прямо из формы траты — возвращаемся в неё,
         // не закрывая шторку, иначе анимация закрытия сотрёт восстановленный черновик
         if (onCreated) { onCreated(cat.id); return; }
@@ -947,15 +970,18 @@ function categorySheet(existing, onCreated) {
         ? `Удалить «${existing.name}»? ${used.length} ${plural(used.length, 'трата переедет', 'траты переедут', 'трат переедут')} в «Прочее».`
         : `Удалить «${existing.name}»?`;
       if (!confirm(msg)) return;
-      let fallback = state.categories.find((c) => c.name === 'Прочее' && c.id !== existing.id);
-      if (used.length && !fallback) {
-        fallback = { id: uid(), name: 'Прочее', icon: 'package', color: 'gray' };
-        state.categories.push(fallback);
-      }
-      used.forEach((e) => { e.categoryId = fallback.id; });
-      state.categories = state.categories.filter((c) => c.id !== existing.id);
-      if (!state.categories.length) state.categories = defaultState().categories;
-      save(); closeSheet(); render(); toast('Категория удалена');
+      commit((st) => {
+        const moved = st.expenses.filter((e) => e.categoryId === existing.id);
+        let fallback = st.categories.find((c) => c.name === 'Прочее' && c.id !== existing.id);
+        if (moved.length && !fallback) {
+          fallback = { id: uid(), name: 'Прочее', icon: 'package', color: 'gray' };
+          st.categories.push(fallback);
+        }
+        moved.forEach((e) => { e.categoryId = fallback.id; });
+        st.categories = st.categories.filter((c) => c.id !== existing.id);
+        if (!st.categories.length) st.categories = defaultState().categories;
+      });
+      closeSheet(); render(); toast('Категория удалена');
     });
   }, footer);
 }
@@ -1155,9 +1181,11 @@ function renderBudget() {
   $('#budgetBody').innerHTML = html;
 }
 
+const entryTitle = (e, kind) => e.note
+  || (kind === 'saving' ? (e.initial ? 'Уже было накоплено' : e.amount > 0 ? 'Отложено' : 'Снято из копилки') : 'Доход');
 function entryRow(e, kind) {
   const isSave = kind === 'saving';
-  const title = e.note || (isSave ? (e.initial ? 'Уже было накоплено' : e.amount > 0 ? 'Отложено' : 'Снято из копилки') : 'Доход');
+  const title = entryTitle(e, kind);
   const sign = isSave ? (e.amount > 0 ? '' : '−') : '+';
   const ico = isSave ? (e.initial ? 'coins' : e.amount > 0 ? 'piggy-bank' : 'undo-2') : 'wallet';
   return `<button class="row" data-entry="${kind}:${e.id}">
@@ -1226,13 +1254,15 @@ function entrySheet(kind, existing, preset) {
         <input class="input" type="date" id="dateInput" style="width:auto;padding:8px 10px;font-size:14.5px">
       </div>
       <div class="month-warn" id="monthHint" hidden></div>
+      <div class="month-warn" id="dupHint" hidden></div>
     </div>
     <div class="field">
       <div class="field__lbl">Заметка <span style="text-transform:none;font-weight:400">— необязательно</span></div>
       ${isSave ? '' : `<div class="chips" id="noteChips" style="margin-bottom:8px">${['Зарплата', 'Аванс', 'Премия', 'Подработка'].map((t) => `<button class="chip" data-note="${t}">${t}</button>`).join('')}</div>`}
       <input class="input" id="noteInput" placeholder="${isSave ? 'Например: на отпуск' : 'Например: зарплата'}" maxlength="120" autocomplete="off">
     </div>
-    ${isEdit ? '<div class="sheet-actions"><button class="btn btn--danger" id="delBtn">Удалить</button></div>' : ''}`;
+    ${isEdit ? `<div class="sheet-actions"><button class="btn btn--danger" id="delBtn">Удалить</button></div>
+      <div class="hint">${createdLine(existing.createdAt)}</div>` : ''}`;
   const footer = `<button class="btn" id="saveBtn">${isEdit ? 'Сохранить' : 'Добавить'}</button>`;
 
   openSheet(html, (root) => {
@@ -1241,11 +1271,28 @@ function entrySheet(kind, existing, preset) {
     const dateInput = $('#dateInput', root);
     noteInput.value = draft.note || '';
 
+    // такая же сумма в том же месяце уже записана — показать, чтобы не задвоить
+    const paintDup = () => {
+      const el = $('#dupHint', root);
+      const abs = parseAmount(draft.amountStr);
+      const signed = isSave && draft.dir === -1 ? -abs : abs;
+      const initial = isSave && draft.dir === 0;
+      const ym = draft.date.slice(0, 7);
+      const twin = abs > 0 && (isSave ? state.savings : state.incomes).find((x) =>
+        x.id !== (isEdit ? existing.id : null) && x.amount === signed && !!x.initial === initial && x.date.slice(0, 7) === ym);
+      el.hidden = !twin;
+      if (!twin) return;
+      const what = `«${entryTitle(twin, kind)}» ${money(abs)}, ${humanDay(fromIso(twin.date)).toLowerCase()}`;
+      el.textContent = isEdit
+        ? `В ${monthPrep(draft.date)} есть ещё одна такая запись: ${what}. Если одна из них лишняя — удали её.`
+        : `В ${monthPrep(draft.date)} это уже записано: ${what}. Если это ${isSave ? 'та же сумма' : 'тот же доход'} — второй раз добавлять не нужно.`;
+    };
     const paintAmount = () => {
       const c = cur();
       const shown = draft.amountStr === '' ? '0' : draft.amountStr.replace('.', ',');
       amtView.classList.toggle('is-zero', parseAmount(draft.amountStr) === 0);
       amtView.innerHTML = c.after ? `${esc(shown)} <small>${c.sym}</small>` : `<small>${c.sym}</small>${esc(shown)}`;
+      paintDup();
     };
     const paintDate = () => {
       $$('#dateChips .chip', root).forEach((ch) => ch.classList.toggle('is-on', iso(addDays(today, Number(ch.dataset.d))) === draft.date));
@@ -1254,6 +1301,7 @@ function entrySheet(kind, existing, preset) {
       const other = monthOffsetOf(draft.date) !== ui.bOffset;
       hint.hidden = !other;
       if (other) hint.textContent = `Это дата в ${monthPrep(draft.date)}, а сейчас открыт ${r.label.toLowerCase()}. Запись будет видна в ${monthPrep(draft.date)}, не здесь.`;
+      paintDup();
     };
     const DIR_HINT = {
       '1': 'Из денег этого месяца — вычтется из свободных.',
@@ -1263,6 +1311,7 @@ function entrySheet(kind, existing, preset) {
     const paintDir = () => {
       $$('#dirSeg button', root).forEach((b) => b.classList.toggle('is-on', Number(b.dataset.dir) === draft.dir));
       const h = $('#dirHint', root); if (h) h.textContent = DIR_HINT[String(draft.dir)];
+      paintDup();
     };
     paintAmount(); paintDate(); paintDir();
 
@@ -1293,11 +1342,10 @@ function entrySheet(kind, existing, preset) {
       const b = e.target.closest('.chip'); if (!b) return;
       draft.date = iso(addDays(today, Number(b.dataset.d))); paintDate();
     });
-    dateInput.addEventListener('change', () => {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(dateInput.value)) { draft.date = dateInput.value; paintDate(); }
-    });
+    const readDate = bindDateInput(dateInput, draft, paintDate);
 
     $('#saveBtn', root).addEventListener('click', () => {
+      readDate();
       const abs = parseAmount(draft.amountStr);
       if (abs <= 0) { amtView.animate([{ transform: 'translateX(-7px)' }, { transform: 'translateX(7px)' }, { transform: 'none' }], { duration: 200 }); buzz(30); return; }
       const initial = isSave && draft.dir === 0;
@@ -1481,12 +1529,15 @@ function settingsSheet() {
 
   openSheet(html, (body) => {
     $('#setSave', body).addEventListener('click', () => {
-      state.settings.currency = $('#setCur', body).value;
-      state.settings.weekStart = Number($('#setWeek', body).value);
-      state.settings.theme = $('#setTheme', body).value;
-      state.settings.budgetMonth = Math.max(0, parseAmount($('#setBM', body).value));
-      state.settings.budgetWeek = Math.max(0, parseAmount($('#setBW', body).value));
-      save(); closeSheet(); render(); toast('Настройки сохранены');
+      const next = {
+        currency: $('#setCur', body).value,
+        weekStart: Number($('#setWeek', body).value),
+        theme: $('#setTheme', body).value,
+        budgetMonth: Math.max(0, parseAmount($('#setBM', body).value)),
+        budgetWeek: Math.max(0, parseAmount($('#setBW', body).value)),
+      };
+      commit((st) => { Object.assign(st.settings, next); });
+      closeSheet(); render(); toast('Настройки сохранены');
     });
 
     $('#expJson', body).addEventListener('click', () => {
@@ -1620,7 +1671,7 @@ document.addEventListener('click', (e) => {
   if (paid) {
     const ym = budgetMonth().ym, id = paid.dataset.billPaid;
     commit(() => setBillMeta(ym, id, { paid: !billMeta(ym, id).paid || undefined }));
-    buzz(12); save(); render(); return;
+    buzz(12); render(); return;
   }
   const billEdit = e.target.closest('[data-bill-edit]');
   if (billEdit) { const b = state.bills.find((x) => x.id === billEdit.dataset.billEdit); if (b) { buzz(8); billSheet(b); } return; }
