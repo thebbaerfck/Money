@@ -7,7 +7,7 @@
 /* ---------------------------------------------------------------- утиль */
 const $  = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-const APP_VERSION = 12;   // меняется вместе с кэшем в sw.js — видно в настройках
+const APP_VERSION = 13;   // меняется вместе с кэшем в sw.js — видно в настройках
 const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
   : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 /** убрать записи-двойники с одинаковым id (оставляем первую) */
@@ -306,6 +306,7 @@ function prevRange(range) {
 const ui = {
   view: 'list',            // list | budget | report | cats
   bOffset: 0,              // сдвиг месяца на экране «Бюджет»
+  olderSavings: false,     // раскрыты ли записи копилки за прошлые месяцы
   period: 'month',         // week | month | all
   offset: 0,               // сдвиг периода назад
 };
@@ -1051,7 +1052,8 @@ function setBillMeta(ym, id, patch) {
   if (Object.keys(next).length) month[id] = next; else delete month[id];
   if (!Object.keys(month).length) delete state.billMonths[ym];
 }
-const piggyTotal = () => state.savings.reduce((a, e) => a + e.amount, 0);
+/** сколько в копилке на конец месяца (until — первое число следующего); без until — всё */
+const piggyTotal = (until) => state.savings.filter((e) => !until || fromIso(e.date) < until).reduce((a, e) => a + e.amount, 0);
 
 function monthSummary(r) {
   const incomes = inMonth(state.incomes, r);
@@ -1092,7 +1094,7 @@ function renderBudget() {
     meta.push('<span>Добавь доход — посчитаю, сколько остаётся на жизнь</span>');
   }
   // сколько всего накоплено — видно сразу, тап открывает «Отложить»
-  const piggy = piggyTotal();
+  const piggy = piggyTotal(r.to);
   meta.push(`<button class="piggy" data-add="saving">${icon('piggy-bank', 17)} В копилке <b>${money(piggy, c0)}</b>${m.saved > 0 ? ` <span class="piggy__d">+${money(m.saved, c0)} за месяц</span>` : ''}</button>`);
   $('#bMeta').innerHTML = meta.join('');
 
@@ -1126,7 +1128,7 @@ function renderBudget() {
     <div class="flow__row"><span>${m.saved >= 0 ? 'Отложено' : 'Взято из копилки'}</span><b>${signed(Math.abs(m.saved), m.saved >= 0 ? '−' : '+')}</b></div>
     <div class="flow__row"><span>Повседневные траты</span><b>${signed(m.spent, '−')}</b></div>
     <div class="flow__row flow__row--total"><span>Свободно</span><b class="${m.free < 0 ? 'neg' : ''}">${money(m.free, c0)}</b></div>
-    <div class="flow__row"><span>Всего в копилке</span><b class="pos">${money(piggy, c0)}</b></div>
+    <div class="flow__row"><span>${r.to <= now ? `В копилке на конец ${MONTHS_GEN[r.from.getMonth()]}` : 'Всего в копилке'}</span><b class="pos">${money(piggy, c0)}</b></div>
   </div>`;
 
   // Доход
@@ -1171,12 +1173,22 @@ function renderBudget() {
     <div class="hint">Аренда, коммуналка, интернет — то, что платишь каждый месяц. Добавь один раз, дальше повторяется само.</div>`;
   }
 
-  // Копилка
-  html += `<div class="section section--row"><div class="section__title">Копилка · всего ${money(piggyTotal(), c0)}</div>
+  // Копилка: записи этого месяца + то, что накоплено раньше, — чтобы «всего» складывалось на глазах
+  const older = inMonth(state.savings, { from: new Date(2000, 0, 1), to: r.from });
+  html += `<div class="section section--row"><div class="section__title">Копилка · всего ${money(piggy, c0)}</div>
     <button class="section__act" data-add="saving">＋ Отложить</button></div>`;
-  html += m.savings.length
-    ? `<div class="card">${m.savings.map((e) => entryRow(e, 'saving')).join('')}</div>`
-    : `<div class="hint">«Отложить» — откладываешь из денег этого месяца, они вычитаются из свободных. «Уже было» — накопления, которые у тебя уже есть: попадут в копилку, но бюджет месяца не тронут. Взял из копилки — «Снять».</div>`;
+  if (m.savings.length || older.length) {
+    const open = ui.olderSavings;
+    html += `<div class="card">${m.savings.map((e) => entryRow(e, 'saving')).join('')}
+      ${older.length ? `<button class="row" data-older-savings aria-expanded="${open}">
+        <span class="row__ico" style="background:var(--surface-2);color:var(--text-2)">${icon('calendar')}</span>
+        <span class="row__main"><span class="row__title">Накоплено до ${MONTHS_GEN[r.from.getMonth()]}</span>
+          <span class="row__sub">${older.length} ${plural(older.length, 'запись', 'записи', 'записей')} · ${open ? 'скрыть' : 'показать'}</span></span>
+        <span class="row__amt">${money(sum(older), c0)}</span>
+      </button>${open ? older.map((e) => entryRow(e, 'saving')).join('') : ''}` : ''}</div>`;
+    if (m.savings.length && older.length) html += `<div class="hint">${money(sum(older), c0)} накоплено раньше ${sum(m.savings) >= 0 ? '+' : '−'} ${money(Math.abs(sum(m.savings)), c0)} за ${MONTHS_NOM[r.from.getMonth()].toLowerCase()} = ${money(piggy, c0)}.</div>`;
+  }
+  if (!m.savings.length) html += `<div class="hint">«Отложить» — откладываешь из денег этого месяца, они вычитаются из свободных. «Уже было» — накопления, которые у тебя уже есть: попадут в копилку, но бюджет месяца не тронут. Взял из копилки — «Снять».</div>`;
 
   $('#budgetBody').innerHTML = html;
 }
@@ -1188,10 +1200,11 @@ function entryRow(e, kind) {
   const title = entryTitle(e, kind);
   const sign = isSave ? (e.amount > 0 ? '' : '−') : '+';
   const ico = isSave ? (e.initial ? 'coins' : e.amount > 0 ? 'piggy-bank' : 'undo-2') : 'wallet';
+  const ahead = !e.initial && fromIso(e.date) > startOfDay(new Date());
   return `<button class="row" data-entry="${kind}:${e.id}">
     <span class="row__ico" style="background:var(--c-${isSave ? 'green' : 'blue'}-b);color:var(--c-${isSave ? 'green' : 'blue'}-f)">${icon(ico)}</span>
     <span class="row__main"><span class="row__title">${esc(title)}</span>
-      <span class="row__sub">${esc(humanDay(fromIso(e.date)))}${e.initial ? ' · было раньше' : ''}</span></span>
+      <span class="row__sub">${esc(humanDay(fromIso(e.date)))}${e.initial ? ' · было раньше' : ''}${ahead ? ' · ожидается' : ''}</span></span>
     <span class="row__amt${!isSave ? ' pos' : ''}">${sign}${money(Math.abs(e.amount))}</span>
   </button>`;
 }
@@ -1659,6 +1672,8 @@ document.addEventListener('click', (e) => {
   if (catDetail) { buzz(8); categoryDetailSheet(catDetail.dataset.catDetail); return; }
 
   if (e.target.closest('#addCatBtn')) { buzz(8); categorySheet(null); return; }
+
+  if (e.target.closest('[data-older-savings]')) { ui.olderSavings = !ui.olderSavings; buzz(6); render(); return; }
 
   const go = e.target.closest('[data-goto-month]');
   if (go) { ui.bOffset += Number(go.dataset.gotoMonth); buzz(8); $('#scroll').scrollTop = 0; render(); return; }
